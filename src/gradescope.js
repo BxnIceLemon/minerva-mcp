@@ -4,6 +4,7 @@
 export * from './gradescope/read.js';
 export {
   submit,
+  answerOnline,
   selectPages,
   requestRegrade,
   activateSubmission,

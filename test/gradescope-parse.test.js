@@ -88,7 +88,7 @@ test('parseAssignments reads open, graded and online rows', () => {
   assert.equal(graded.submission, undefined);
 
   assert.equal(online.assignmentId, '903');
-  assert.deepEqual(online.submission, { format: 'online' });
+  assert.deepEqual(online.submission, { format: 'online', opensDirectly: true });
   assert.equal(online.canSubmit, true);
 });
 

@@ -4,7 +4,7 @@
 
 非官方的利兹大学 Minerva（Blackboard Learn Ultra）和 Gradescope 工具，包含一个 MCP 服务器和一个命令行工具。思路参考 [campus-cli](https://github.com/alejooroncoy/campus-cli)：你在真实浏览器里自己登录，工具复用这个会话。Minerva 的数据来自 Blackboard 的 REST API。Gradescope 没有给学生开放的 API，所以用的是它网站本身调用的页面和 JSON 接口。
 
-Minerva 还支持向 Ultra 作业提交文件或文字。Gradescope 还支持上传和重新提交、给 PDF 的每道题分配页面、把以前的某次提交设为当前有效提交、增删小组成员、提交和修改重评申请，整个项目里会改动数据的只有这些操作。
+Minerva 还支持向 Ultra 作业提交文件或文字。Gradescope 还支持上传和重新提交（代码作业也可以直接从已关联的 GitHub 或 Bitbucket 仓库提交）、作答在线作业、给 PDF 的每道题分配页面、把以前的某次提交设为当前有效提交、增删小组成员、提交和修改重评申请，整个项目里会改动数据的只有这些操作。
 
 ## 安全性
 
@@ -12,8 +12,8 @@ Minerva 还支持向 Ultra 作业提交文件或文字。Gradescope 还支持上
 - 可选的终端登录（`--terminal`）是唯一的例外：你在终端里输入密码，它被直接填进隐藏窗口里 Microsoft 自己的表单，不会保存、记录或发往别处；MCP 工具也从不接收密码。
 - 每个已保存的账号都有自己的专用浏览器配置（`~/.minerva-mcp/accounts/<账号>/browser-profile`），和你日常用的配置分开。工具不会读取你平时浏览器里的 cookie 或保存的密码。
 - 会话按账号保存在 `~/.minerva-mcp/accounts/<账号>/`（`session.json` 和 `gradescope-session.json`），多个人的登录状态不会混在一起，也都不在项目目录里。
-- 请求只发往 `minerva.leeds.ac.uk` 和 `www.gradescope.com`。文件下载跳转到 Blackboard 的文件域名时，会去掉 cookie。唯一的例外是更新检查：每次启动向 `api.github.com` 发一个请求，不带 cookie，也不带账号信息（见[更新](#更新)）。
-- Minerva 只发 GET 请求，例外只有作业提交（`minerva submit`）。Gradescope 也只发 GET 请求，例外只有 `submit`、`activate`、`add-member`、`remove-member` 和 `regrade`：
+- 请求只发往 `minerva.leeds.ac.uk` 和 `www.gradescope.com`。文件下载跳转到 Blackboard 的文件域名，或 Gradescope 带签名的存储链接（`*.amazonaws.com`）时，会去掉 cookie。唯一的例外是更新检查：每次启动向 `api.github.com` 发一个请求，不带 cookie，也不带账号信息（见[更新](#更新)）。
+- Minerva 只发 GET 请求，例外只有作业提交（`minerva submit`）。Gradescope 也只发 GET 请求，例外只有 `submit`、`answer`、`select-pages`、`activate`、`add-member`、`remove-member` 和 `regrade`：
   - 在 CLI 里，这些命令都会先显示要做什么，问你 `[y/N]`，确认后才发送。加 `--dry-run` 则只显示计划，不发送。
   - 在 MCP 里，每次调用写工具都必须带 `confirm: true`，不带就不会发送。工具说明里要求 Agent 先给你看 dry-run 的结果，得到你的同意后才能发送。
 - 最近一次 Gradescope 查询的结果（可能包含成绩和反馈）保存在 `$TMPDIR/minerva-mcp/gradescope-last-output.json`，只有你本人能读，下一次查询会覆盖。
@@ -82,6 +82,11 @@ gradescope results COMP3620 Perceptron            # autograder 每个测试的�
 gradescope comments COMP3620 Perceptron           # rubric、评语、重评对话
 gradescope history COMP3620 Perceptron            # 你对这个作业的所有提交
 gradescope pages COMP3620 "Lab 2"                 # 每道题分配了 PDF 的哪几页
+gradescope download COMP3620 "Lab 2" --kind graded   # 保存批改后的 PDF（original、graded 或 code）
+gradescope online COMP3630 "Quiz 3"               # 在线作业的题目、选项和你已保存的答案
+gradescope answer COMP3630 "Quiz 3" 1.1="P -> P" 2=3 3='["A","C"]'   # 保存答案（2=3 表示第 3 个选项）
+gradescope repos                                  # Gradescope 能从哪些 GitHub 仓库提交
+gradescope submit COMP3620 Perceptron --repo me/perceptron --branch main   # 从 GitHub 提交代码
 gradescope select-pages COMP3620 "Lab 2" 1.1=1-2 1.2=3 2=4,6   # 分配页面（没列出的题保持不变）
 gradescope activate COMP3620 Perceptron 123456789 # 把以前的某次提交设为当前有效提交
 gradescope members COMP2850 "Team Project"         # 小组提交里有哪些人
@@ -100,7 +105,11 @@ gradescope regrade COMP3620 "Lab 2" 1.3 -m "我的答案符合题目 (b) 部分�
 - **PDF 作业**：只能上传一个 PDF。如果是不定页数的 PDF 作业，上传后 Gradescope 还需要知道每道题在哪几页：`gradescope pages` 查看，`gradescope select-pages` 分配（也可以打开命令输出的链接在浏览器里分配）。
 - **文档作业**：只能上传一个文件。
 
-在线作答的作业（测验）只能在浏览器里完成。
+- **从仓库提交代码**：`--repo owner/name --branch main`（Bitbucket 再加 `--service bitbucket`）。需要先在浏览器里把 GitHub 或 Bitbucket 关联到 Gradescope 一次；如果还没关联，`gradescope repos` 会给出链接。
+
+在线作答的作业（测验）用 `gradescope answer` 作答，先用 `gradescope online` 查看题目。选项可以写原文，也可以写序号（1 是第一个）；多选题写 JSON 列表；有多个作答框的题写 `{"1": …, "2": …}`。没写到的题保留已保存的答案。需要上传文件的题仍然要在浏览器里答。还没开始的限时作业会被拒绝，因为打开它可能就会开始计时；加 `--start-timer` 才会打开。
+
+`gradescope download` 保存到 `~/Downloads/minerva`，不会覆盖已有文件：重名时自动加上 ` (1)`。
 
 ## Minerva 命令行
 
@@ -190,13 +199,17 @@ tool_timeout_sec = 300   # 等待登录或等 autograder 跑完，可能超过 C
 | `gradescope_list_assignments` | 某门课的作业：提交状态、分数、发布 / 截止 / 迟交截止时间 |
 | `gradescope_upcoming` | 本学期 N 天内要交的 Gradescope 作业 |
 | `gradescope_grades` | 某门课所有作业的分数和总分 |
-| `gradescope_get_submission` | 一次提交的全部信息：分数、rubric、评语、批注、重评对话、autograder |
+| `gradescope_get_submission` | 一次提交的全部信息：分数、rubric、评语、批注、重评对话、autograder；在线作业还包括每道题的题干和你的答案 |
+| `gradescope_get_online_assignment` | 在线作业的题目、作答框、选项、已保存的答案和剩余时间 |
+| `gradescope_download_submission` | 把你提交的 PDF 或文档、批改后的 PDF，或提交的代码（.zip）保存到 `~/Downloads/minerva` |
+| `gradescope_list_repositories` | Gradescope 能用来提交代码的 GitHub 或 Bitbucket 仓库 |
 | `gradescope_get_results` | autograder 测试结果；`waitSeconds` 可以等它跑完 |
 | `gradescope_get_comments` | 老师的反馈，以及重评申请和老师的回复 |
 | `gradescope_list_submissions` | 某个作业的所有提交，标出当前有效的那次，以及哪些可以切换 |
 | `gradescope_get_page_selection` | PDF 提交里每道题分配了哪几页，以及还有哪些没分配 |
 | `gradescope_list_group_members` | 小组提交里有哪些人、人数上限、还能不能改 |
-| `gradescope_submit` | 上传或重新提交（需要 `confirm: true`） |
+| `gradescope_submit` | 上传或重新提交，或从仓库提交代码（需要 `confirm: true`） |
+| `gradescope_answer_online` | 保存在线作业的答案（需要 `confirm: true`） |
 | `gradescope_select_pages` | 给 PDF 的每道题分配页面，即上传不定页数 PDF 之后的那一步（需要 `confirm: true`） |
 | `gradescope_activate_submission` | 把以前的某次提交设为当前有效提交（需要 `confirm: true`） |
 | `gradescope_add_group_members` | 把同学加入小组提交（需要 `confirm: true`） |
@@ -220,7 +233,8 @@ Gradescope 工具的返回结果不会被截断，autograder 的输出也是完�
 ## 已知限制
 
 - 2026-10-16 和 2026-10-21 用学生账号测过：课程、公告、大纲、附件下载、成绩册、截止日期、日历都能用。成绩册只列出已经评分的项目，没评分的项目 `graded` 为 `false`。
-- Gradescope 的读取功能在真实的代码、PDF、在线和小组作业上都测过。所有写操作都只跑过 dry-run，包括各种拒绝情况（作业已关闭、小组已满或已锁定）。请求格式是照着 Gradescope 自己的网页代码写的，但还没有真正发送过。
+- Gradescope 的读取功能在真实的代码、PDF、在线和小组作业上都测过，原始 PDF、批改后的 PDF 和代码的下载也在真实提交上测过。分配 PDF 页面（`select-pages`）真正发送过。其他写操作（包括在线作答和从仓库提交）都只跑过 dry-run，包括各种拒绝情况（作业已关闭、小组已满或已锁定、选项不存在）。它们的请求格式是照着 Gradescope 自己的网页代码写的。
+- 从仓库提交只测到了"未关联"这一步，因为没有关联 GitHub 或 Bitbucket 账号。
 - Gradescope 不允许学生删除提交。想“撤回”一次提交，可以重新提交，或者把以前的某次提交设为当前有效提交。
 - 手上没有带老师批注的样本，所以批注文字的提取是尽量兼容的写法，不保证完整。
 - Minerva 提交在 2026-11-04 真实测试过：向一个 Ultra 作业上传文件，从 Minerva 读回的文件和原文件一致。Blackboard 的公开 API 在 Ultra 课程里不能给提交挂文件，所以这里照着 Ultra 网页自己发的请求来做，Minerva 更新后可能需要跟着改。只交文字的提交走的是同一套请求，但还没有真正发送过。
