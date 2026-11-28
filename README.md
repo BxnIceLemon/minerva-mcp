@@ -30,7 +30,7 @@ npm run login:gradescope   # sign in to Gradescope (School Credentials → Unive
 npm run check              # prints your name and current courses
 ```
 
-Both logins open your default browser. Gradescope goes straight to the University of Leeds sign-in, the same Microsoft account as Minerva.
+Both logins open your default browser. Gradescope goes straight to the University of Leeds sign-in, the same Microsoft account as Minerva. So you only sign in once: after you sign in to one of them, the other is signed in silently right away with the same Microsoft sign-in.
 
 Sessions expire after a few hours, but you rarely need to sign in again:
 
