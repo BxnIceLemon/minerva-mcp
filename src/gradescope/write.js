@@ -1,5 +1,6 @@
 // Every action that changes anything on Gradescope lives here: uploading a
-// submission, assigning PDF pages to questions, making an earlier submission
+// submission (or submitting code from GitHub / Bitbucket), saving answers to
+// an online assignment, assigning PDF pages to questions, making an earlier submission
 // active, adding or removing group members, and creating or updating a
 // regrade request. Each one validates
 // everything first and supports dryRun, which returns the plan without sending.
@@ -7,8 +8,27 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { GS_BASE_URL } from '../config.js';
 import { request, csrfToken } from './http.js';
-import { findAssignment, resolveSubmission, submissionProps, submissionHistory, pageSelectionProps } from './read.js';
-import { shapeSubmission, shapeGroup, planActivate, planAddMembers, planRemoveMember, planPageSelection, shapePageSelection } from './parse.js';
+import {
+  findAssignment,
+  resolveSubmission,
+  submissionProps,
+  submissionHistory,
+  pageSelectionProps,
+  onlineAssignmentProps,
+  getOnlineAssignment,
+  listRepositories,
+  listBranches,
+} from './read.js';
+import {
+  shapeSubmission,
+  shapeGroup,
+  planActivate,
+  planAddMembers,
+  planRemoveMember,
+  planPageSelection,
+  shapePageSelection,
+  planOnlineAnswers,
+} from './parse.js';
 import { expandZip } from './zip.js';
 
 const MAX_FILE_BYTES = 100 * 1024 * 1024; // Gradescope's upload limit per file
@@ -79,15 +99,44 @@ function submissionIdFrom(url) {
 }
 
 /**
- * Uploads files as a new submission (or a resubmission, which replaces the
- * active one). Supports code, PDF and typed-document assignments. Online
- * quizzes can only be answered in the browser.
+ * Finds the repository (by "owner/name", case-insensitive) and checks the
+ * branch, for a code submission from GitHub or Bitbucket.
  */
-export async function submit({ courseId, assignmentId, files, leaderboardName, unzip = true, dryRun = false }) {
+async function pickRepository(service, repository, branch) {
+  if (!branch?.trim()) throw new Error('Give the branch to submit from');
+  const { repositories } = await listRepositories({ service });
+  const key = String(repository).trim().toLowerCase();
+  const matches = repositories.filter((r) => r.name?.toLowerCase() === key);
+  if (!matches.length) {
+    const near = repositories.filter((r) => r.name?.toLowerCase().includes(key)).map((r) => r.name);
+    throw new Error(`No ${service} repository "${repository}" is visible to Gradescope.${near.length ? ` Did you mean: ${near.slice(0, 5).join(', ')}?` : ''}`);
+  }
+  if (matches.length > 1) throw new Error(`"${repository}" is linked through several ${service} accounts; Gradescope can't tell them apart`);
+  const repo = matches[0];
+  const branches = await listBranches(service, repo);
+  if (!branches.includes(branch.trim())) {
+    throw new Error(`Branch "${branch}" not found in ${repo.name}. Branches: ${branches.slice(0, 20).join(', ')}${branches.length > 20 ? ', …' : ''}`);
+  }
+  return { ...repo, branch: branch.trim() };
+}
+
+/**
+ * Uploads files as a new submission (or a resubmission, which replaces the
+ * active one). Supports code, PDF and typed-document assignments. Code can
+ * instead come from a GitHub or Bitbucket repository already connected to
+ * Gradescope (repository "owner/name" plus branch). Online assignments are
+ * answered with answerOnline.
+ */
+export async function submit({ courseId, assignmentId, files, repository, branch, service = 'github', leaderboardName, unzip = true, dryRun = false }) {
   const t = await submissionTarget(courseId, assignmentId);
   const { course, assignment, format } = t;
   if (format === 'online') {
-    throw new Error(`"${assignment.title}" is an online assignment; answer it in the browser: ${assignment.url}`);
+    throw new Error(`"${assignment.title}" is an online assignment; answer it with gradescope_answer_online (or \`gradescope answer\`)`);
+  }
+  if (repository) {
+    if (files?.length) throw new Error('Give either files or a repository, not both');
+    if (format !== 'code') throw new Error(`Only code assignments can be submitted from a repository; "${assignment.title}" is ${format}`);
+    if (!['github', 'bitbucket'].includes(service)) throw new Error('service must be "github" or "bitbucket"');
   }
   if (!['code', 'fixed_length', 'variable_length', 'typed_document'].includes(format)) {
     throw new Error(`Unsupported submission format "${format}" for "${assignment.title}"`);
@@ -97,6 +146,7 @@ export async function submit({ courseId, assignmentId, files, leaderboardName, u
   if (format === 'code' && t.leaderboard && !leaderboardName) {
     throw new Error('This assignment has a leaderboard; give a leaderboard name');
   }
+  if (repository) return submitFromRepository({ t, service, repository, branch, leaderboardName, dryRun });
   const list = checkFiles(format, files, { unzip });
 
   const plan = {
@@ -356,3 +406,89 @@ export async function selectPages({ courseId, assignmentId, submissionId, pages,
   return { saved: true, ...summary, submissionUrl: next.path ? new URL(next.path, GS_BASE_URL).toString() : undefined };
 }
 
+
+async function submitFromRepository({ t, service, repository, branch, leaderboardName, dryRun }) {
+  const { course, assignment } = t;
+  const repo = await pickRepository(service, repository, branch);
+  const plan = {
+    course,
+    assignmentId: assignment.assignmentId,
+    assignment: assignment.title,
+    format: 'code',
+    due: assignment.due,
+    replacesSubmission: assignment.submissionId ?? null,
+    from: { service, repository: repo.name, branch: repo.branch },
+    leaderboardName,
+    postUrl: `${GS_BASE_URL}${t.postUrl}`,
+  };
+  if (dryRun) return { dryRun: true, ...plan };
+
+  const token = await csrfToken(`/courses/${course}`);
+  const form = new URLSearchParams({
+    utf8: '✓',
+    authenticity_token: token,
+    'submission[method]': service,
+    'submission[repository]': String(repo.id),
+    'submission[uid]': String(repo.uid ?? ''),
+    'submission[revision]': repo.branch,
+  });
+  if (leaderboardName) form.set('submission[leaderboard_name]', leaderboardName);
+  const res = await request('POST', t.postUrl, { body: form, accept: 'text/html', headers: { 'X-CSRF-Token': token } });
+  const target = res.status >= 300 && res.status < 400 ? res.headers.get('location') : res.ok ? res.url : undefined;
+  const submissionId = submissionIdFrom(target);
+  if (!submissionId) {
+    throw new Error(`Gradescope did not accept the ${service} submission (HTTP ${res.status}). Check the assignment page: ${assignment.url}`);
+  }
+  return { submitted: true, ...plan, submissionId, url: new URL(target, GS_BASE_URL).toString() };
+}
+
+/**
+ * Saves answers to an online assignment, like "Save answer" on the website
+ * (each save is a submission the course staff can see). `answers` maps a
+ * question (number like "1.2", id, or unique part of its title) to a string,
+ * an array of choices (select all that apply), or {answerNumber: value} for a
+ * question with several boxes. Questions left out keep their saved answers.
+ */
+export async function answerOnline({ courseId, assignmentId, answers, startTimer = false, dryRun = false }) {
+  const { course, assignment, props, url } = await onlineAssignmentProps({ courseId, assignmentId, startTimer });
+  if (assignment.canSubmit === false) throw new Error(`Gradescope is not accepting answers for "${assignment.title}" right now`);
+  if (!props.submitAssignmentURL) throw new Error('Could not find where to save the answers');
+  const plan = planOnlineAnswers(props, answers);
+  const { request: body, ...shown } = plan;
+  const summary = {
+    course,
+    assignmentId: assignment.assignmentId,
+    assignment: props.title ?? assignment.title,
+    due: assignment.due,
+    timeLimitMinutes: props.timeLimit ?? undefined,
+    ...shown,
+    url,
+  };
+  if (dryRun) return { dryRun: true, ...summary };
+
+  const token = await csrfToken(url.replace(GS_BASE_URL, ''));
+  const form = new FormData();
+  for (const [k, v] of Object.entries(body)) form.append(k, v);
+  const res = await request('POST', props.submitAssignmentURL, { body: form, accept: 'application/json', headers: XHR(token) });
+  if (!res.ok) throw await failure(res, 'save the answers');
+  const saved = await res.json().catch(() => ({}));
+
+  // Read the page again and check every planned answer is stored.
+  const after = await getOnlineAssignment({ courseId: course, assignmentId: assignment.assignmentId, startTimer: true });
+  const missing = [];
+  for (const c of plan.changes) {
+    const q = after.questions.find((x) => x.number === c.question);
+    for (const a of c.answers) {
+      const got = q?.inputs.find((i) => i.input === a.answer)?.answer ?? '';
+      const same = Array.isArray(a.to) ? [...(got ?? [])].sort().join('\u0000') === [...a.to].sort().join('\u0000') : (got ?? '') === a.to;
+      if (!same) missing.push(`${c.question} (answer ${a.answer})`);
+    }
+  }
+  if (missing.length) throw new Error(`Gradescope accepted the request, but ${missing.join(', ')} don't show the new answer. Check in the browser: ${url}`);
+  return {
+    saved: true,
+    ...summary,
+    submissionUrl: saved.path ? new URL(saved.path, GS_BASE_URL).toString() : undefined,
+    timeRemainingSeconds: saved.time_remaining ?? undefined,
+  };
+}

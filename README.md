@@ -4,7 +4,7 @@
 
 An unofficial MCP server and command-line tool for the University of Leeds' Minerva (Blackboard Learn Ultra) and Gradescope. It follows the approach of [campus-cli](https://github.com/alejooroncoy/campus-cli). You sign in yourself in a real browser window, and the tools reuse that session. Minerva data comes from the Blackboard REST API. Gradescope data comes from the same pages and JSON its website uses, because Gradescope has no API for students.
 
-On Minerva you can also submit files or text to Ultra assignments. On Gradescope you can also upload and resubmit, assign PDF pages to questions, make an earlier submission the active one, add or remove group members, and send or edit regrade requests. These are the only actions that change anything.
+On Minerva you can also submit files or text to Ultra assignments. On Gradescope you can also upload and resubmit (or submit code from a connected GitHub or Bitbucket repository), answer online assignments, assign PDF pages to questions, make an earlier submission the active one, add or remove group members, and send or edit regrade requests. These are the only actions that change anything.
 
 ## Security
 
@@ -12,8 +12,8 @@ On Minerva you can also submit files or text to Ultra assignments. On Gradescope
 - The optional terminal sign-in (`--terminal`) is the one exception: you type your password in the terminal and it is filled straight into Microsoft's own form in a hidden window. It is never saved, logged or sent anywhere else, and the MCP tools never accept a password.
 - The browser runs with a dedicated profile for each saved account (`~/.minerva-mcp/accounts/<account>/browser-profile`), separate from your everyday profile. The tools never read your normal browser's cookies or saved passwords.
 - Sessions are saved per account in `~/.minerva-mcp/accounts/<account>/` (`session.json` and `gradescope-session.json`), so several people's sign-ins never mix. None of these are inside the project folder.
-- Requests only go to `minerva.leeds.ac.uk` and `www.gradescope.com`. When a file download redirects to Blackboard's file host, the session cookie is dropped. The one exception is the update check: a single request to `api.github.com` per start, with no cookies or account data (see [Updates](#updates)).
-- Minerva: only GET requests, except assignment submissions (`minerva submit`). Gradescope: only GET requests, except `submit`, `activate`, `add-member`, `remove-member` and `regrade`:
+- Requests only go to `minerva.leeds.ac.uk` and `www.gradescope.com`. When a file download redirects to Blackboard's file host or Gradescope's signed storage links (`*.amazonaws.com`), the session cookie is dropped. The one exception is the update check: a single request to `api.github.com` per start, with no cookies or account data (see [Updates](#updates)).
+- Minerva: only GET requests, except assignment submissions (`minerva submit`). Gradescope: only GET requests, except `submit`, `answer`, `select-pages`, `activate`, `add-member`, `remove-member` and `regrade`:
   - In the CLI, each one shows what it will do and ask `[y/N]` before sending. `--dry-run` only shows the plan.
   - In MCP, every write tool call needs `confirm: true`, and the agent is told to show you a dry run and get your yes first. Without `confirm: true` nothing is sent.
 - The latest Gradescope answer (which can include grades and feedback) is kept in `$TMPDIR/minerva-mcp/gradescope-last-output.json`, readable only by you, and replaced by the next one.
@@ -82,6 +82,11 @@ gradescope results COMP3620 Perceptron            # autograder tests with output
 gradescope comments COMP3620 Perceptron           # rubric items, comments, regrade threads
 gradescope history COMP3620 Perceptron            # every submission you've made
 gradescope pages COMP3620 "Lab 2"                 # which PDF pages are assigned to which question
+gradescope download COMP3620 "Lab 2" --kind graded   # save the graded PDF (original, graded or code)
+gradescope online COMP3630 "Quiz 3"               # an online assignment's questions, choices and your answers
+gradescope answer COMP3630 "Quiz 3" 1.1="P -> P" 2=3 3='["A","C"]'   # save answers (2=3: third choice)
+gradescope repos                                  # GitHub repositories Gradescope can submit from
+gradescope submit COMP3620 Perceptron --repo me/perceptron --branch main   # submit code from GitHub
 gradescope select-pages COMP3620 "Lab 2" 1.1=1-2 1.2=3 2=4,6   # assign pages (questions left out keep theirs)
 gradescope activate COMP3620 Perceptron 123456789 # make an earlier submission the active one
 gradescope members COMP2850 "Team Project"         # who is in your group submission
@@ -100,7 +105,11 @@ gradescope regrade COMP3620 "Lab 2" 1.3 -m "My answer matches part (b) of the sp
 - **PDF assignments**: exactly one PDF. For variable-length PDFs, Gradescope then needs each question's pages: `gradescope pages` shows them and `gradescope select-pages` assigns them (or use the link the command prints).
 - **Document assignments**: exactly one file.
 
-Online assignments (quizzes) can only be answered in the browser.
+- **Code from a repository**: `--repo owner/name --branch main` (add `--service bitbucket` for Bitbucket). GitHub or Bitbucket must be connected to Gradescope once in the browser; `gradescope repos` gives the link if it isn't.
+
+Online assignments (quizzes) are answered with `gradescope answer`, after `gradescope online` shows the questions. A choice can be given as its text or its number (1 = first), "select all" questions take a JSON list, and a question with several boxes takes `{"1": …, "2": …}`. Questions you leave out keep their saved answers. File-upload questions still need the browser. A timed assignment that hasn't been started is refused, because opening it can start the timer; `--start-timer` opens it anyway.
+
+`gradescope download` saves into `~/Downloads/minerva` and never overwrites: an existing name gets ` (1)` added.
 
 ## Minerva CLI
 
@@ -190,13 +199,17 @@ Restart Codex afterwards. The tools work the same in Codex. With the default 60 
 | `gradescope_list_assignments` | Assignments in a course: submission status, score, release, due and late-due dates |
 | `gradescope_upcoming` | Gradescope assignments due this term in the next N days |
 | `gradescope_grades` | Scores for every assignment in a course, with the total |
-| `gradescope_get_submission` | One submission in full: scores, rubric, comments, annotations, regrade threads, autograder |
+| `gradescope_get_submission` | One submission in full: scores, rubric, comments, annotations, regrade threads, autograder; for online assignments also each question's text and your answers |
+| `gradescope_get_online_assignment` | An online assignment's questions, answer boxes, choices, saved answers and time left |
+| `gradescope_download_submission` | Save your submitted PDF or document, the graded PDF, or your submitted code (.zip) to `~/Downloads/minerva` |
+| `gradescope_list_repositories` | GitHub or Bitbucket repositories Gradescope can submit code from |
 | `gradescope_get_results` | Autograder test results; `waitSeconds` polls while it runs |
 | `gradescope_get_comments` | Grader feedback and regrade requests with staff replies |
 | `gradescope_list_submissions` | Every submission to an assignment, marking the active one and which can be activated |
 | `gradescope_get_page_selection` | For a PDF submission: each question's pages, and what is still unassigned |
 | `gradescope_list_group_members` | Who is in your group submission, the size limit, and whether it can still change |
-| `gradescope_submit` | Upload or resubmit (needs `confirm: true`) |
+| `gradescope_submit` | Upload or resubmit, or submit code from a repository (needs `confirm: true`) |
+| `gradescope_answer_online` | Save answers to an online assignment (needs `confirm: true`) |
 | `gradescope_select_pages` | Assign PDF pages to questions, the step after uploading a variable-length PDF (needs `confirm: true`) |
 | `gradescope_activate_submission` | Make an earlier submission the active one (needs `confirm: true`) |
 | `gradescope_add_group_members` | Add classmates to your group submission (needs `confirm: true`) |
@@ -220,7 +233,8 @@ Gradescope answers are never shortened (autograder output included). Each `grade
 ## Known limitations
 
 - Tested with a student account on 2026-10-16 and 2026-10-21. Courses, announcements, outlines, attachment downloads, gradebook, deadlines and calendar all work. The gradebook only has entries for graded items; items that haven't been graded yet show `graded: false`.
-- Gradescope reads were tested on real code, PDF, online and group assignments. All write actions were only tested as dry runs, including their refusals (closed assignments, full or locked groups). The request formats come from Gradescope's own web code, but none has been sent for real yet.
+- Gradescope reads were tested on real code, PDF, online and group assignments, and downloads of original PDFs, graded PDFs and code on real submissions. Assigning PDF pages (`select-pages`) has been sent for real. The other write actions, including online answers and repository submissions, were only tested as dry runs, with their refusals (closed assignments, full or locked groups, unknown choices). Their request formats come from Gradescope's own web code.
+- Submitting from a repository could only be tested up to the "not connected" step, because no GitHub or Bitbucket account was connected.
 - Gradescope doesn't let students delete a submission. To "undo" one, resubmit or activate an earlier submission instead.
 - No sample with teacher annotations was available, so annotation text is extracted on a best-effort basis.
 - Minerva submission was tested for real on 2026-11-04 with a file upload to an Ultra assignment, and the file read back from Minerva matched the original. Blackboard's public API can't attach files in Ultra courses, so it follows the requests the Ultra web page sends; a Minerva update may require changing it. Text-only submissions follow the same requests but have not been sent for real.

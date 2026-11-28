@@ -31,12 +31,24 @@ Submissions
   history <course> <assignment>           All your submissions to an assignment
   members <course> <assignment>           Who is in your group submission
   pages <course> <assignment>             Which PDF pages are assigned to which question
+  online <course> <assignment>            Questions, choices and your saved answers of an
+      online assignment [--start-timer] (a timed one is refused until started)
+  download <course> <assignment>          Save your submitted file to Downloads/minerva
+      [--kind original|graded|code]       (never overwrites; adds " (1)")
+  repos [--service github|bitbucket]      Repositories Gradescope can submit code from
 
 Actions (ask for confirmation)
   submit <course> <assignment> <file...>  Upload files (code, PDF or document assignments)
       [--leaderboard NAME] [--wait] [--dry-run] [--yes]
       A .zip is unpacked and its files uploaded one by one, like the website
       does; --keep-zip uploads the .zip itself instead.
+  submit <course> <assignment> --repo OWNER/NAME --branch BRANCH [--service bitbucket]
+      Submit code from a GitHub (default) or Bitbucket repository connected
+      to Gradescope [--leaderboard NAME] [--wait] [--dry-run] [--yes]
+  answer <course> <assignment> <question=answer...>
+      Save answers to an online assignment [--start-timer] [--dry-run] [--yes]
+      e.g. 1.1="P -> P" 2=3 (choice 3) 3='["A","C"]' (select all)
+      4='{"1":"x","2":"y"}' (several boxes)
   select-pages <course> <assignment> <question=pages...>
       Assign PDF pages to questions, e.g. 1.1=1-2 1.2=3 [--replace] [--dry-run] [--yes]
   activate <course> <assignment> <submission-id>
@@ -66,6 +78,11 @@ const options = {
   submission: { type: 'string' },
   leaderboard: { type: 'string' },
   'keep-zip': { type: 'boolean' },
+  kind: { type: 'string' },
+  service: { type: 'string' },
+  repo: { type: 'string' },
+  branch: { type: 'string' },
+  'start-timer': { type: 'boolean' },
   message: { type: 'string', short: 'm' },
   timeout: { type: 'string' },
   wait: { type: 'boolean' },
@@ -324,6 +341,68 @@ const commands = {
     printPageSelection(r);
   },
 
+  async online(a, o) {
+    need(a, 2, 'online <course> <assignment> [--start-timer]');
+    const r = await gs.getOnlineAssignment({ courseId: a[0], assignmentId: a[1], startTimer: Boolean(o['start-timer']) });
+    if (o.json) return r;
+    console.log(`${r.assignment}  (due ${fmtDate(r.due)}${r.timeLimitMinutes ? `, ${r.timeLimitMinutes} min limit` : ''}${r.timeRemainingSeconds != null ? `, ${Math.floor(r.timeRemainingSeconds / 60)} min left` : ''})`);
+    for (const g of r.groups) if (g.prompt) console.log(`\n## ${g.number} ${g.title ?? ''}\n${g.prompt}`);
+    for (const q of r.questions) {
+      console.log(`\n### ${q.number} ${q.title ?? ''}  (${q.points ?? '?'} pts${q.saved ? ', saved' : ''})`);
+      if (q.prompt) console.log(q.prompt);
+      for (const i of q.inputs) {
+        console.log(`  answer ${i.input} [${i.kind}]: ${i.answer == null ? '-' : Array.isArray(i.answer) ? i.answer.join(' | ') : i.answer}`);
+        if (i.choices) i.choices.forEach((c, n) => console.log(`      ${n + 1}. ${c}`));
+      }
+      if (q.explanation) console.log(`  explanation: ${q.explanation}`);
+    }
+    console.log(`\n${r.url}`);
+  },
+
+  async answer(a, o) {
+    need(a, 3, 'answer <course> <assignment> <question=answer...> [--start-timer] [--dry-run] [--yes]');
+    const answers = {};
+    for (const spec of a.slice(2)) {
+      const i = spec.indexOf('=');
+      if (i < 1) throw new UsageError(`"${spec}" should look like 1.2=answer`);
+      const raw = spec.slice(i + 1);
+      let value = raw;
+      if (/^\s*[[{]/.test(raw)) {
+        try {
+          value = JSON.parse(raw);
+        } catch {
+          throw new UsageError(`The answer for ${spec.slice(0, i)} starts like JSON but isn't valid JSON`);
+        }
+      }
+      answers[spec.slice(0, i)] = value;
+    }
+    const args = { courseId: a[0], assignmentId: a[1], answers, startTimer: Boolean(o['start-timer']) };
+    const fmt = (v) => (v == null || v === '' ? '-' : Array.isArray(v) ? v.join(' | ') : JSON.stringify(v));
+    return confirmed(o, () => gs.answerOnline({ ...args, dryRun: true }), () => gs.answerOnline(args), {
+      show: (p) => {
+        console.log(`${p.assignment}  (due ${fmtDate(p.due)})`);
+        for (const c of p.changes) for (const x of c.answers) console.log(`  ${c.question} answer ${x.answer} [${x.kind}]: ${fmt(x.from)} -> ${fmt(x.to)}`);
+      },
+      question: 'Save these answers on Gradescope? The course staff will see them.',
+      done: (r) => `Saved: ${r.submissionUrl ?? r.url}`,
+    });
+  },
+
+  async download(a, o) {
+    need(a, 2, 'download <course> <assignment> [--kind original|graded|code]');
+    const r = await gs.downloadSubmission({ courseId: a[0], assignmentId: a[1], submissionId: o.submission, kind: o.kind });
+    if (o.json) return r;
+    console.log(`Saved ${r.kind} (${r.bytes} bytes): ${r.path}`);
+    if (r.otherKinds.length) console.log(`Also available: ${r.otherKinds.join(', ')} (--kind)`);
+  },
+
+  async repos(_, o) {
+    const r = await gs.listRepositories({ service: o.service ?? 'github' });
+    if (o.json) return r;
+    if (!r.repositories.length) return console.log(`No ${r.service} repositories visible to Gradescope.`);
+    console.log(table(r.repositories.map((x) => ({ repository: x.name, private: x.private ? 'yes' : '', updated: fmtDate(x.pushedAt ?? x.updatedAt) })), ['repository', 'private', 'updated']));
+  },
+
   async 'select-pages'(a, o) {
     need(a, 3, 'select-pages <course> <assignment> <question=pages...> [--replace] [--dry-run] [--yes]');
     const pages = {};
@@ -389,16 +468,19 @@ const commands = {
   },
 
   async submit(a, o) {
-    need(a, 3, 'submit <course> <assignment> <file...> [--leaderboard NAME] [--keep-zip] [--wait] [--dry-run] [--yes]');
-    const args = { courseId: a[0], assignmentId: a[1], files: a.slice(2), leaderboardName: o.leaderboard, unzip: !o['keep-zip'] };
+    need(a, o.repo ? 2 : 3, 'submit <course> <assignment> <file...>|--repo OWNER/NAME --branch B [--leaderboard NAME] [--keep-zip] [--wait] [--dry-run] [--yes]');
+    const args = o.repo
+      ? { courseId: a[0], assignmentId: a[1], files: a.slice(2), repository: o.repo, branch: o.branch, service: o.service ?? 'github', leaderboardName: o.leaderboard }
+      : { courseId: a[0], assignmentId: a[1], files: a.slice(2), leaderboardName: o.leaderboard, unzip: !o['keep-zip'] };
     const plan = await gs.submit({ ...args, dryRun: true });
     if (o.json && o['dry-run']) return plan;
     if (!o.json) {
       console.log(`Assignment: ${plan.assignment} (${plan.format})`);
       console.log(`Due: ${fmtDate(plan.due)}`);
       console.log(plan.replacesSubmission ? `Replaces your active submission ${plan.replacesSubmission}` : 'First submission');
+      if (plan.from) console.log(`From ${plan.from.service}: ${plan.from.repository} @ ${plan.from.branch}`);
       if (plan.unzipped) console.log(`Unpacked ${plan.unzipped.join(', ')}; uploading ${plan.files.length} files:`);
-      for (const f of plan.files) console.log(`  ${f.name}  ${f.bytes} bytes`);
+      for (const f of plan.files ?? []) console.log(`  ${f.name}  ${f.bytes} bytes`);
       if (plan.leaderboardName) console.log(`Leaderboard name: ${plan.leaderboardName}`);
     }
     if (o['dry-run']) return;

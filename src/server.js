@@ -415,7 +415,10 @@ const gsSubmission = z.string().optional().describe('Omit to use your active sub
 
 tool(
   'gradescope_get_submission',
-  'Show your submission in full: total score, per-question scores, rubric items, grader comments, annotations, regrade threads and autograder test results. Use when the user asks for the details of a Gradescope assignment they have submitted.',
+  'Show your submission in full: total score, per-question scores, rubric items, grader comments, annotations, regrade threads and autograder test results. ' +
+    'For online assignments each question also has its text (prompt, Markdown), its answer boxes with any choices, your answers, and the explanation if the course shows one. ' +
+    'For uploaded PDFs and code the answer is the file: `downloads` lists what gradescope_download_submission can fetch. ' +
+    'Use when the user asks for the details of a Gradescope assignment they have submitted, or what they answered.',
   { courseId: gsCourse, assignmentId: gsAssignment, submissionId: gsSubmission },
   gradescope.getSubmission,
 );
@@ -430,6 +433,39 @@ tool(
     waitSeconds: z.number().int().min(0).max(300).optional().describe('Poll up to this many seconds while the autograder runs'),
   },
   ({ waitSeconds, ...args }) => (waitSeconds ? gradescope.waitForResults({ ...args, timeout: waitSeconds }) : gradescope.getResults(args)),
+);
+
+tool(
+  'gradescope_get_online_assignment',
+  'Read an online (quiz-style) Gradescope assignment before or while answering it: each question\'s text (Markdown), its answer boxes (short answer, free response, single or multiple choice, file upload) with the choices, and your saved answers, plus the time limit and time left. ' +
+    'Use when the user asks what an online assignment asks, or before gradescope_answer_online. ' +
+    'A timed assignment that has not been started is refused, because opening it can start the timer; set startTimer only after the user says to start it now.',
+  {
+    courseId: gsCourse,
+    assignmentId: gsAssignment,
+    startTimer: z.boolean().optional().describe('Open a not-yet-started timed assignment, which can start its timer. Only when the user explicitly says so'),
+  },
+  gradescope.getOnlineAssignment,
+);
+
+tool(
+  'gradescope_download_submission',
+  'Save a file of your submission into the local Downloads/minerva folder and return its path: "original" (the PDF or document you uploaded), "graded" (the PDF with the graders\' marks, once graded and released) or "code" (a .zip of the code you submitted). ' +
+    'Never overwrites: an existing name gets " (1)" added. Use when the user asks for their submitted file, graded copy or submitted code; then read the saved file.',
+  {
+    courseId: gsCourse,
+    assignmentId: gsAssignment,
+    submissionId: gsSubmission,
+    kind: z.enum(['original', 'graded', 'code']).optional().describe('Which file (default: the first available, see `downloads` in gradescope_get_submission)'),
+  },
+  gradescope.downloadSubmission,
+);
+
+tool(
+  'gradescope_list_repositories',
+  'List the GitHub or Bitbucket repositories Gradescope can submit code from for this account. If the service is not connected yet, the error gives the link the user must open once to connect it. Use before gradescope_submit with a repository.',
+  { service: z.enum(['github', 'bitbucket']).optional().describe('Default "github"') },
+  gradescope.listRepositories,
 );
 
 tool(
@@ -531,11 +567,16 @@ tool(
 
 tool(
   'gradescope_submit',
-  'Upload files as your submission to a Gradescope assignment (code, PDF or document). This replaces your active submission and course staff can see it. Use when the user asks to submit an assignment on Gradescope, including one linked from Minerva. Always call with dryRun: true first, show the plan, and wait for the user to confirm.',
+  'Upload files as your submission to a Gradescope assignment (code, PDF or document), or submit code straight from a GitHub or Bitbucket repository already connected to Gradescope (repository + branch, see gradescope_list_repositories). ' +
+    'This replaces your active submission and course staff can see it. Use when the user asks to submit an assignment on Gradescope, including one linked from Minerva. Online assignments use gradescope_answer_online instead. ' +
+    'Always call with dryRun: true first, show the plan, and wait for the user to confirm.',
   {
     courseId: gsCourse,
     assignmentId: gsAssignment,
-    files: z.array(z.string()).min(1).describe('Absolute paths of the files to upload'),
+    files: z.array(z.string()).min(1).optional().describe('Absolute paths of the files to upload (or give repository and branch instead)'),
+    repository: z.string().optional().describe('Code assignments only: submit from this repository, "owner/name"'),
+    branch: z.string().optional().describe('Branch to submit from, with repository'),
+    service: z.enum(['github', 'bitbucket']).optional().describe('Where the repository is (default "github")'),
     leaderboardName: z.string().optional().describe('Required when the assignment has a leaderboard'),
     unzip: z
       .boolean()
@@ -546,6 +587,28 @@ tool(
   },
   guarded(gradescope.submit),
   { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+);
+
+tool(
+  'gradescope_answer_online',
+  'Save answers to an online Gradescope assignment, like "Save answer" on the website. Each save is a submission the course staff can see, and on some assignments it is graded at once. ' +
+    'Use when the user asks to answer or submit an online assignment. Read it with gradescope_get_online_assignment first, use the user\'s own answers (never make them up), and show the plan: ' +
+    'always call with dryRun: true first, then with confirm: true after the user agrees. Questions left out keep their saved answers. File-upload questions must be answered in the browser.',
+  {
+    courseId: gsCourse,
+    assignmentId: gsAssignment,
+    answers: z
+      .record(z.string(), z.union([z.string(), z.array(z.string()), z.record(z.string(), z.union([z.string(), z.array(z.string())]))]))
+      .describe(
+        'Question number (like "1.2"), id or unique title part → the answer: text, a choice (its text or number, 1 = first), a list of choices for "select all", ' +
+          'or {"1": …, "2": …} for a question with several answer boxes',
+      ),
+    startTimer: z.boolean().optional().describe('Allow opening a not-yet-started timed assignment, which can start its timer. Only when the user explicitly says so'),
+    dryRun: z.boolean().optional().describe('Validate and return the plan without saving'),
+    confirm,
+  },
+  guarded(gradescope.answerOnline),
+  { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
 );
 
 tool(

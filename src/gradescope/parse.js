@@ -73,7 +73,7 @@ export function parseAssignments(html, course) {
             leaderboard: button.attr('data-leaderboard-enabled') === 'true',
           }
         : online
-          ? { format: 'online' }
+          ? { format: 'online', opensDirectly: true }
           : undefined,
       url: `${GS_BASE_URL}${link ?? `/courses/${course}`}`,
     });
@@ -146,10 +146,16 @@ export function shapeSubmission(p, url) {
     .sort((a, b) => String(a.full_index).localeCompare(String(b.full_index), undefined, { numeric: true }))
     .map((q) => {
       const s = subs.get(q.id);
+      // Online questions carry their text and your answers; for PDF and code
+      // submissions content is empty and the answer is the uploaded file.
+      const c = q.content?.length ? shapeContent(q.content, s?.answers, { explanations: true }) : {};
       return {
         number: q.full_index != null ? String(q.full_index) : undefined,
         question: q.numbered_title ?? q.title,
         questionId: q.id,
+        prompt: c.prompt,
+        answers: c.inputs?.length ? c.inputs : undefined,
+        explanation: c.explanation,
         questionSubmissionId: s?.id,
         maxScore: num(q.weight),
         score: num(s?.score),
@@ -177,8 +183,20 @@ export function shapeSubmission(p, url) {
     regradeRequestsOpen: Boolean(a.regrade_requests_open),
     questions,
     autograder: shapeAutograder(p.autograder_results),
+    downloads: downloadKinds(p),
     url,
   };
+}
+
+/** What gradescope_download_submission can fetch for this submission. */
+export function downloadKinds(p) {
+  const paths = p.paths ?? {};
+  const out = [];
+  if (paths.original_file_path || p.pdf_attachment?.url) out.push('original');
+  if (paths.submission_zip_path) out.push('code');
+  // Gradescope only makes a graded copy of uploaded PDFs and documents.
+  if (paths.graded_pdf_path && !['code', 'online'].includes(p.assignment?.submission_format)) out.push('graded');
+  return out;
 }
 
 /** Earlier submissions to the same assignment, newest first. */
@@ -389,5 +407,179 @@ export function planPageSelection(p, assign, { replace = false } = {}) {
     unassignedQuestions: questions.filter((q) => q.assignable && !next.get(q.id).length).map((q) => q.full_index),
     unusedPages: pages.map((pg) => pg.number).filter((n) => !used.has(n)),
     request: { pages_for_question: JSON.stringify(pagesForQuestion), pages: JSON.stringify(p.pdfAttachment.pages) },
+  };
+}
+
+// Online assignments: each question's `content` is a list of blocks in page
+// order: text (Markdown), explanations (shown after answering, if the course
+// allows) and answer boxes. Answers are saved per question as
+// {inputNumber: value}, numbering only the answer boxes from 0.
+const INPUT_KINDS = {
+  text_input: 'short_answer',
+  free_response_input: 'free_response',
+  radio_input: 'single_choice',
+  select_all_input: 'multiple_choice',
+  file_upload_input: 'file_upload',
+};
+
+/**
+ * Turns an online question's content blocks and saved answers into
+ * { prompt, inputs, explanation }. The prompt keeps the page order, with each
+ * answer box shown as "[answer N]" where it sits. Explanations are only
+ * included when `explanations` is true.
+ */
+export function shapeContent(content, answers, { explanations = false } = {}) {
+  const parts = [];
+  const inputs = [];
+  const explained = [];
+  for (const b of content ?? []) {
+    if (b.type === 'text') {
+      if (b.value?.trim()) parts.push(b.value.trim());
+    } else if (b.type === 'explanation') {
+      if (explanations && b.value?.trim()) explained.push(b.value.trim());
+    } else if (b.type?.endsWith('_input')) {
+      const n = inputs.length;
+      const saved = answers?.[n] ?? answers?.[String(n)];
+      inputs.push({
+        input: n + 1,
+        kind: INPUT_KINDS[b.type] ?? b.type,
+        choices: b.choices ? b.choices.map((c) => c.value) : undefined,
+        answer: saved === undefined || saved === '' ? null : saved,
+      });
+      parts.push(`[answer ${n + 1}]`);
+    }
+  }
+  return {
+    prompt: parts.join('\n\n') || undefined,
+    inputs,
+    explanation: explained.length ? explained.join('\n\n') : undefined,
+  };
+}
+
+/** Leaf questions of an online assignment's outline, with their numbers and groups. */
+export function onlineQuestions(outline) {
+  const out = [];
+  const groups = [];
+  const walk = (nodes, prefix, group) => {
+    for (const n of [...(nodes ?? [])].sort((a, b) => (a.index ?? 0) - (b.index ?? 0))) {
+      const number = prefix ? `${prefix}.${n.index}` : String(n.index ?? out.length + groups.length + 1);
+      if (n.children?.length || n.type === 'QuestionGroup') {
+        const g = { number, title: n.title || undefined, points: num(n.weight), content: n.content };
+        groups.push(g);
+        walk(n.children, number, g);
+      } else {
+        out.push({ ...n, number, group });
+      }
+    }
+  };
+  walk(outline, '', undefined);
+  return { questions: out, groups };
+}
+
+/** The OnlineAssignmentSubmitter props of an online assignment's answer page, shaped for reading. */
+export function shapeOnlineAssignment(p, url, { timeRemaining } = {}) {
+  const { questions, groups } = onlineQuestions(p.outline);
+  const answered = (q) => Boolean(p.questionSubmissions?.[q.id] ?? p.questionSubmissions?.[String(q.id)]);
+  return {
+    assignment: p.title,
+    timeLimitMinutes: num(p.timeLimit),
+    timeRemainingSeconds: timeRemaining ?? undefined,
+    submitted: Boolean(p.submissionURL),
+    groups: groups.map((g) => ({ number: g.number, title: g.title, points: g.points, prompt: shapeContent(g.content).prompt })).filter((g) => g.title || g.prompt),
+    questions: questions.map((q) => {
+      const c = shapeContent(q.content, p.answers?.[q.id] ?? p.answers?.[String(q.id)], {
+        explanations: Boolean(p.showExplanations) && answered(q),
+      });
+      return {
+        number: q.number,
+        questionId: q.id,
+        title: q.title || undefined,
+        group: q.group?.number,
+        points: num(q.weight),
+        saved: answered(q),
+        ...c,
+      };
+    }),
+    url,
+  };
+}
+
+function matchChoice(choices, value, number) {
+  const v = String(value).trim();
+  const exact = choices.find((c) => c === v) ?? choices.find((c) => c.trim().toLowerCase() === v.toLowerCase());
+  if (exact !== undefined) return exact;
+  if (/^\d+$/.test(v) && Number(v) >= 1 && Number(v) <= choices.length) return choices[Number(v) - 1];
+  throw new Error(`"${v}" is not one of the choices for question ${number}: ${choices.map((c, i) => `${i + 1}. ${c}`).join('; ')}`);
+}
+
+function matchOnlineQuestion(questions, key) {
+  const k = String(key).trim();
+  const exact = questions.find((q) => q.number === k || String(q.id) === k);
+  if (exact) return exact;
+  const byTitle = questions.filter((q) => q.title?.toLowerCase().includes(k.toLowerCase()));
+  if (byTitle.length === 1) return byTitle[0];
+  if (!byTitle.length) throw new Error(`No question matches "${k}". Questions: ${questions.map((q) => q.number).join(', ')}`);
+  throw new Error(`"${k}" matches several questions: ${byTitle.map((q) => q.number).join(', ')}`);
+}
+
+/**
+ * Checks answers for an online assignment and builds Gradescope's request.
+ * `given` maps a question (number like "1.2", id, or unique part of its title)
+ * to its answer: a string, an array (multiple choice), or {answerNumber: value}
+ * for a question with several answer boxes (numbered from 1). Choices can be
+ * given as their text or their number (1 = first). Boxes left out keep what is
+ * saved; questions left out are not sent and keep their answers.
+ */
+export function planOnlineAnswers(p, given) {
+  const { questions } = onlineQuestions(p.outline);
+  const entries = Object.entries(given ?? {});
+  if (!entries.length) throw new Error('Give at least one answer, e.g. {"1.1": "text"}');
+  const send = {};
+  const changes = [];
+  for (const [key, value] of entries) {
+    const q = matchOnlineQuestion(questions, key);
+    if (send[q.id]) throw new Error(`Question ${q.number} is given more than once`);
+    const saved = p.answers?.[q.id] ?? p.answers?.[String(q.id)] ?? {};
+    const { inputs } = shapeContent(q.content, saved);
+    if (!inputs.length) throw new Error(`Question ${q.number} has nothing to answer`);
+    // Saving a question sends all its boxes, so a file already uploaded there
+    // could be lost: leave those questions to the browser.
+    if (inputs.some((i) => i.kind === 'file_upload')) {
+      throw new Error(`Question ${q.number} has a file upload; answer it in the browser: ${GS_BASE_URL}`);
+    }
+    const byBox =
+      value && typeof value === 'object' && !Array.isArray(value)
+        ? Object.fromEntries(Object.entries(value).map(([n, v]) => [Number(n), v]))
+        : inputs.length === 1
+          ? { 1: value }
+          : null;
+    if (!byBox) {
+      throw new Error(`Question ${q.number} has ${inputs.length} answer boxes; give them as {"1": …, "2": …}`);
+    }
+    const next = Object.fromEntries(inputs.map((i) => [String(i.input - 1), saved[i.input - 1] ?? saved[String(i.input - 1)] ?? '']));
+    const boxes = [];
+    for (const [n, v] of Object.entries(byBox)) {
+      const box = inputs[Number(n) - 1];
+      if (!box) throw new Error(`Question ${q.number} has no answer box ${n} (it has ${inputs.length})`);
+      let val;
+      if (box.kind === 'multiple_choice') {
+        const list = Array.isArray(v) ? v : v === '' || v == null ? [] : [v];
+        val = [...new Set(list.map((x) => matchChoice(box.choices, x, q.number)))];
+      } else if (box.kind === 'single_choice') {
+        if (Array.isArray(v)) throw new Error(`Question ${q.number} takes one choice, not a list`);
+        val = matchChoice(box.choices, v, q.number);
+      } else {
+        if (typeof v !== 'string') throw new Error(`Question ${q.number} answer ${n} must be text`);
+        val = v;
+      }
+      next[String(box.input - 1)] = val;
+      boxes.push({ answer: box.input, kind: box.kind, from: box.answer, to: val });
+    }
+    send[q.id] = next;
+    changes.push({ question: q.number, title: q.title || undefined, answers: boxes });
+  }
+  return {
+    changes,
+    request: { questions: JSON.stringify(send), owner_id: String(p.ownerId ?? ''), outline_hash: p.outlineHash ?? '' },
   };
 }
