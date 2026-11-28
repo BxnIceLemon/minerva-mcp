@@ -135,6 +135,12 @@ export async function agentLogin(service, { account = null, waitSeconds = 45 } =
       userName: r.userName,
       expiresAt: r.expiresAt,
       browser: r.browser?.name,
+      alsoSignedIn: r.alsoSignedIn,
+      note: r.alsoSignedIn
+        ? r.alsoSignedIn.signedIn
+          ? `${LABELS[r.alsoSignedIn.service]} was signed in too, with the same sign-in.`
+          : `${LABELS[r.alsoSignedIn.service]} could not be signed in at the same time; its own login tool can do it when needed.`
+        : undefined,
     };
   }
   return { signedIn: false, account, message: `${r.reason ?? 'Sign-in was not completed.'} Ask the user whether to try again.` };

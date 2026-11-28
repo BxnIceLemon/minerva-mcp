@@ -1,7 +1,8 @@
 // Sign-in flows shared by the CLIs and the MCP server. Each login first tries
 // a silent refresh in a hidden window (the browser profile usually still has
 // Microsoft's "Stay signed in" state), and only opens a visible window in the
-// default browser when the user has to act. Passwords and MFA are typed by the
+// default browser when the user has to act. When the user does sign in, the
+// other service is signed in silently right after (see alsoSignIn). Passwords and MFA are typed by the
 // user in the browser, except in the opt-in terminal sign-in (src/sso.js),
 // where the user types them in the terminal and they go straight into
 // Microsoft's and Duo's own forms in a hidden window.
@@ -166,15 +167,39 @@ export async function loginAccount(service, { account, newAccount = false, ...op
         discardNewAccount(pending);
         return r;
       }
-      return { ...r, account: finishNewAccount(pending, r.userName), newAccount: true };
+      const name = finishNewAccount(pending, r.userName);
+      const both = await withAccount(name, () => alsoSignIn('minerva', r));
+      return { ...both, account: name, newAccount: true };
     } catch (e) {
       discardNewAccount(pending);
       throw e;
     }
   }
   const name = account ?? currentAccount();
-  const r = await withAccount(name, () => login(service, opts));
+  const r = await withAccount(name, async () => alsoSignIn(service, await login(service, opts)));
   return { ...r, account: name };
+}
+
+const OTHER = { minerva: 'gradescope', gradescope: 'minerva' };
+let otherLogin = (service) => login(service, { interactive: false });
+
+/** Tests only: replace the silent sign-in used for the other service. */
+export function setOtherLoginForTests(fn) {
+  otherLogin = fn ?? ((service) => login(service, { interactive: false }));
+}
+
+/**
+ * Right after the user has signed in by hand, Microsoft's sign-in is fresh, so
+ * the other service (Minerva or Gradescope) is signed in silently with it too:
+ * one sign-in covers both. Runs inside the account (withAccount). Skipped when
+ * nothing was signed in by hand; a failure there leaves this sign-in as it is.
+ * Adds `alsoSignedIn: { service, signedIn }` to the result.
+ */
+export async function alsoSignIn(service, r) {
+  if (!r?.signedIn || r.mode === 'silent' || !OTHER[service]) return r;
+  const other = OTHER[service];
+  const o = await otherLogin(other).catch(() => null);
+  return { ...r, alsoSignedIn: { service: other, signedIn: Boolean(o?.signedIn) } };
 }
 
 export const LABELS = Object.fromEntries(Object.entries(services).map(([k, v]) => [k, v.label]));

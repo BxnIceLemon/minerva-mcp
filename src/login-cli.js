@@ -149,6 +149,10 @@ export async function runLoginCli(service, opts) {
     const how = r.mode === 'silent' ? 'Refreshed silently' : 'Signed in';
     console.log(`${how}${r.userName ? ` as ${r.userName}` : ''} (account ${r.account}). Session saved to ${sessionFile(service, r.account)}`);
     if (r.expiresAt) console.log(`Valid until about ${new Date(r.expiresAt).toLocaleString()}.`);
+    if (r.alsoSignedIn) {
+      const other = LABELS[r.alsoSignedIn.service];
+      console.log(r.alsoSignedIn.signedIn ? `${other} was signed in too.` : `${other} could not be signed in at the same time.`);
+    }
     return 0;
   } catch (e) {
     console.error(e.message);
