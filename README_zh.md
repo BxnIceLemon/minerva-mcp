@@ -30,7 +30,7 @@ npm run login:gradescope   # 登录 Gradescope（选 School Credentials → Univ
 npm run check              # 打印你的名字和当前课程列表
 ```
 
-两个登录命令都会打开你的默认浏览器。Gradescope 会直接跳到利兹大学的单点登录，用的是和 Minerva 同一个 Microsoft 账号。
+两个登录命令都会打开你的默认浏览器。Gradescope 会直接跳到利兹大学的单点登录，用的是和 Minerva 同一个 Microsoft 账号。所以只需登录一次：登录其中一个后，另一个会马上用同一个 Microsoft 登录静默登上。
 
 会话几个小时后就会过期，但一般不需要你重新登录：
 
