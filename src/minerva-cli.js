@@ -87,7 +87,7 @@ const commands = {
     if (!password) throw new Error('Nothing entered; nothing was saved.');
     if ((await askHidden('Again: ')) !== password) throw new Error('The two entries differ; nothing was saved.');
     await savePassword(account, password);
-    console.log(`Saved for ${account} in this system's credential store. Delete it with: minerva forget-password`);
+    console.log(`Saved for ${account} in this system's credential store. Delete it with: npm run forget-password -- --account ${account}`);
   },
 
   async 'forget-password'() {
