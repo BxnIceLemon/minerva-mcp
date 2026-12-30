@@ -9,22 +9,23 @@ import { SessionError } from './client.js';
 import { loadSession } from './session.js';
 import { listAccounts, accountInfo, selectAccount, currentAccount, AccountChoiceError } from './accounts.js';
 import { login } from './auth.js';
-import { runLoginCli, loginOptions, chooseAccountCli, askHidden, LOGIN_OPTIONS } from './login-cli.js';
-import { savePassword, forgetPassword } from './password.js';
+import { runLoginCli, loginOptions, chooseAccountCli, LOGIN_OPTIONS } from './login-cli.js';
+import { forgetCredentials } from './password.js';
 
 const HELP = `Usage: minerva <command> [options]
 
 Account
-  login                                   Sign in to Minerva in a browser window
+  login                                   Sign in to Minerva: with your saved username and
+                                          password, or by typing them here the first time;
+                                          you only approve Duo in the window that opens
+      [--new-password] asks for the username and password again
       [--terminal] [--user NAME] [--mfa push|passcode|sms|call]
-      --terminal asks for your username, password and Duo in this terminal
-      instead (the default when there is no display)
+      --terminal does Duo in this terminal too, without a window
+      (the default when there is no display)
       [--new-account] signs in someone else and saves them as another account
   status                                  Show whether you are signed in
   accounts                                List saved accounts
-  save-password                           Save this account's password in the system's
-      credential store, so signing in only needs your second factor (Duo)
-  forget-password                         Delete the saved password
+  forget-password                         Delete the saved username and password
 
 Browse
   upcoming [--days N]                     Gradebook items due in the next N days (default 14)
@@ -79,20 +80,9 @@ async function confirm(question, yes) {
 }
 
 const commands = {
-  async 'save-password'() {
-    const account = currentAccount();
-    if (!account) throw new Error('Sign in once first (minerva login), so there is an account to save it for.');
-    if (!process.stdin.isTTY) throw new UsageError('Run this in a terminal, so the password can be typed without showing it.');
-    const password = await askHidden(`University password for ${account} (hidden): `);
-    if (!password) throw new Error('Nothing entered; nothing was saved.');
-    if ((await askHidden('Again: ')) !== password) throw new Error('The two entries differ; nothing was saved.');
-    await savePassword(account, password);
-    console.log(`Saved for ${account} in this system's credential store. Delete it with: npm run forget-password -- --account ${account}`);
-  },
-
   async 'forget-password'() {
     const account = currentAccount();
-    console.log(account && (await forgetPassword(account)) ? `Deleted the saved password for ${account}.` : 'No password was saved.');
+    console.log(account && (await forgetCredentials(account)) ? `Deleted the saved username and password for ${account}.` : 'Nothing was saved.');
   },
 
   async login(_, o) {
@@ -220,8 +210,7 @@ async function recoverSession(o) {
   if (quiet.signedIn) return true;
   if (!process.stdin.isTTY) return false;
   const opts = { ...loginOptions(o), silent: false };
-  const where = opts.terminal ? 'here in the terminal' : 'in your browser';
-  if (!(await confirm(`Sign in to Minerva again ${where}?`, false))) return false;
+  if (!(await confirm(`Sign in to Minerva again?`, false))) return false;
   return (await runLoginCli('minerva', opts)) === 0;
 }
 

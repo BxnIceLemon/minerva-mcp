@@ -11,7 +11,7 @@
   "scripts": {
     "login": "node src/login.js",
     "login:gradescope": "node src/login-gradescope.js",
-    "save-password": "node src/minerva-cli.js save-password",
+    "save-password": "node src/login.js --new-password",
     "forget-password": "node src/minerva-cli.js forget-password",
     "start": "node src/server.js",
     "check": "node src/check.js",

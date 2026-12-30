@@ -8,7 +8,7 @@ import path from 'node:path';
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'minerva-login-manager-'));
 process.env.MINERVA_MCP_HOME = home;
 after(() => fs.rmSync(home, { recursive: true, force: true }));
-const { agentLogin, pendingLogin, setLoginForTests, silentRefresh, withSessionRefresh } = await import('../src/login-manager.js');
+const { agentLogin, pendingLogin, setLoginForTests, setTerminalForTests, silentRefresh, withSessionRefresh } = await import('../src/login-manager.js');
 const { SessionError } = await import('../src/client.js');
 
 // Made-up accounts: one with a browser profile to refresh from, one without.
@@ -147,5 +147,36 @@ test('when the silent refresh fails, the original error reaches the agent', asyn
     );
   } finally {
     setLoginForTests(null);
+  }
+});
+
+test('with nothing saved, a terminal window asks the user and its outcome is reported', async () => {
+  let args;
+  let finish;
+  setLoginForTests(async () => ({ signedIn: false, needsCredentials: true, reason: 'Nothing saved.' }));
+  setTerminalForTests((a, { onOpen }) => {
+    args = a;
+    onOpen();
+    return new Promise((r) => (finish = r));
+  });
+  try {
+    const waiting = await agentLogin('minerva', { account: 'ab12cd', waitSeconds: 0.05 });
+    assert.equal(waiting.waitingForUser, true);
+    assert.match(waiting.message, /terminal window is open/);
+    assert.deepEqual(args.slice(args.indexOf('--account')), ['--account', 'ab12cd']);
+    assert.ok(args.includes('--new-password'));
+    finish({ signedIn: true, account: 'ab12cd', userName: 'ab12cd', credentialsSaved: true });
+    const done = await agentLogin('minerva', { account: 'ab12cd', waitSeconds: 1 });
+    assert.equal(done.signedIn, true);
+    assert.match(done.credentials, /Saved/);
+
+    // No window can be opened: the user gets the command to run.
+    setTerminalForTests(async () => null);
+    const none = await agentLogin('minerva', { account: null, waitSeconds: 1 });
+    assert.equal(none.signedIn, false);
+    assert.match(none.message, /npm run login -- --new-password .*--new-account/);
+  } finally {
+    setLoginForTests(null);
+    setTerminalForTests(null);
   }
 });

@@ -1,13 +1,13 @@
 // Sign-in flows shared by the CLIs and the MCP server. Each login first tries
 // a silent refresh in a hidden window (the browser profile usually still has
-// Microsoft's "Stay signed in" state), and only opens a visible window in the
-// default browser when the user has to act. When the user does sign in, the
-// other service is signed in silently right after (see alsoSignIn).
-// Passwords and MFA are typed by the user in the browser, with two opt-in
-// exceptions: a password saved in the system's credential store
-// (src/password.js) is filled in, leaving only MFA; and in the terminal
-// sign-in (src/sso.js) the user types them in the terminal and they go
-// straight into Microsoft's and Duo's own forms in a hidden window.
+// Microsoft's "Stay signed in" state). Otherwise it signs in with the username
+// and password saved in the system's credential store (src/password.js): they
+// are filled into Microsoft's form in a window of the default browser, where
+// the user only completes MFA, or in a hidden one with MFA in the terminal
+// (src/sso.js). With nothing saved, or when Microsoft refuses it, the result
+// says needsCredentials: the user types them in a terminal, never in the
+// browser, and they are saved once they have worked. When the user does sign
+// in, the other service is signed in silently right after (see alsoSignIn).
 import { BASE_URL, GS_BASE_URL, GS_HOST, GS_SSO_PATH } from './config.js';
 import { saveSession, loadSession, minervaCookies, cookiesFor, bbRouterField } from './session.js';
 import {
@@ -22,12 +22,13 @@ import {
   discardNewAccount,
 } from './accounts.js';
 import { launch, waitFor, plainCookies, chooseBrowser, hasDisplay, LOGIN_TIMEOUT_MS } from './browser.js';
-import { driveSignIn, autofill } from './sso.js';
-import { savedPassword, forgetPassword } from './password.js';
+import { driveSignIn, autofill, CredentialsRejected } from './sso.js';
+import { saveCredentials, savedCredentials, forgetCredentials } from './password.js';
 
 const SILENT_TIMEOUT_MS = 15 * 1000;
-export const PASSWORD_REJECTED = 'Microsoft refused the saved password, so it was deleted. The user can save the new one with `npm run save-password` in the minerva-mcp folder.';
-export const TERMINAL_COMMAND = { minerva: 'npm run login -- --terminal', gradescope: 'gradescope login --terminal' };
+export const PASSWORD_REJECTED = 'Microsoft refused the saved username or password, so they were deleted.';
+export const LOGIN_COMMAND = { minerva: 'npm run login', gradescope: 'npm run login:gradescope' };
+export const TERMINAL_COMMAND = { minerva: 'npm run login -- --terminal', gradescope: 'npm run login:gradescope -- --terminal' };
 const FALLBACK_TTL_MS = 3 * 60 * 60 * 1000;
 
 const services = {
@@ -72,8 +73,8 @@ const services = {
   gradescope: {
     label: 'Gradescope',
     // Leeds SSO: silent when Microsoft remembers you, otherwise the familiar
-    // University sign-in page. Set GRADESCOPE_SSO_PATH='' for the plain login page.
-    startUrl: GS_SSO_PATH ? `${GS_BASE_URL}${GS_SSO_PATH}` : `${GS_BASE_URL}/login`,
+    // University sign-in page.
+    startUrl: `${GS_BASE_URL}${GS_SSO_PATH}`,
     async check(context) {
       const r = await context.request.get(`${GS_BASE_URL}/account`, { maxRedirects: 0, failOnStatusCode: false });
       return r.status() === 200 ? true : null;
@@ -88,33 +89,25 @@ const services = {
   },
 };
 
-async function attempt(svc, { headless, timeoutMs, onOpen, terminal }) {
-  // A saved password is only used when the user asked to sign in, never by a
-  // silent refresh: it would send Duo pushes nobody is expecting.
-  const account = headless && !terminal ? null : currentAccount();
-  const password = terminal?.username ? null : await savedPassword(account);
-  let passwordRejected;
-  const onRejected = async () => {
-    passwordRejected = true;
-    await forgetPassword(account).catch(() => {});
-  };
+async function attempt(svc, { headless, timeoutMs, onOpen, terminal, credentials }) {
   const { context, browser } = await launch({ headless });
   const stop = new AbortController();
   let failed;
   try {
     const page = context.pages()[0] ?? (await context.newPage());
     await page.goto(svc.startUrl, { waitUntil: 'domcontentloaded' }).catch(() => {});
-    if (!headless) onOpen?.(browser, { autofill: Boolean(password) });
-    const fill = { password, onRejected, signal: stop.signal };
+    if (!headless) onOpen?.(browser);
     if (terminal) {
-      driveSignIn(page, terminal.io, { ...terminal, ...fill, username: terminal.username ?? (password ? account : undefined) }).catch((e) => (failed = e));
-    } else if (password) {
-      autofill(page, { ...fill, username: account }).catch(() => {});
+      driveSignIn(page, terminal.io, { ...credentials, mfa: terminal.mfa, signal: stop.signal }).catch((e) => (failed = e));
+    } else if (credentials) {
+      autofill(page, { ...credentials, signal: stop.signal }).catch((e) => {
+        if (e instanceof CredentialsRejected) failed = e;
+      });
     }
     const result = await waitFor(context, () => svc.check(context), timeoutMs, () => failed);
     if (failed) throw failed;
-    if (!result) return { ok: false, browser, passwordRejected };
-    return { ok: true, browser, passwordRejected, saved: await svc.save(context, result) };
+    if (!result) return { ok: false, browser };
+    return { ok: true, browser, saved: await svc.save(context, result) };
   } finally {
     stop.abort();
     await context.close().catch(() => {});
@@ -124,13 +117,15 @@ async function attempt(svc, { headless, timeoutMs, onOpen, terminal }) {
 /**
  * Signs in to "minerva" or "gradescope".
  * - silent: try a hidden window first (default true)
- * - interactive: open a visible window if silent fails (default true)
- * - terminal: { io, username, mfa } to sign in from the terminal in a hidden
- *   window instead of a visible one (see src/sso.js)
- * Resolves to { signedIn, mode, browser, ... }; never throws for a login that
- * simply wasn't completed.
+ * - interactive: sign in with the username and password if silent fails (default true)
+ * - credentials: { username, password } the user just typed; otherwise the
+ *   account's saved ones are used
+ * - terminal: { io, mfa } to complete MFA in the terminal, with a hidden window
+ * Resolves to { signedIn, mode, browser, ... }, with needsCredentials when the
+ * user has to type their username and password (none saved, or refused); never
+ * throws for a login that simply wasn't completed.
  */
-export async function login(service, { silent = true, interactive = true, timeoutMs = LOGIN_TIMEOUT_MS, onOpen, terminal } = {}) {
+export async function login(service, { silent = true, interactive = true, timeoutMs = LOGIN_TIMEOUT_MS, onOpen, terminal, credentials } = {}) {
   const svc = services[service];
   if (!svc) throw new Error(`Unknown service "${service}"`);
   const chosen = chooseBrowser();
@@ -143,12 +138,14 @@ export async function login(service, { silent = true, interactive = true, timeou
   if (!interactive) {
     return { signedIn: false, service, needsUser: true, browser: browserInfo };
   }
-  if (terminal) {
-    const r = await attempt(svc, { headless: true, timeoutMs, terminal });
-    if (r.ok) return { signedIn: true, service, mode: 'terminal', browser: browserInfo, passwordRejected: r.passwordRejected, ...r.saved };
-    return { signedIn: false, service, mode: 'terminal', browser: browserInfo, passwordRejected: r.passwordRejected, reason: 'Sign-in was not completed in time.' };
+  // Only used when the user asked to sign in, never by a silent refresh: it
+  // would send Duo pushes nobody is expecting.
+  const account = currentAccount();
+  const creds = credentials ?? (await savedCredentials(account));
+  if (!creds) {
+    return { signedIn: false, service, needsCredentials: true, browser: browserInfo, reason: 'No username and password are saved for this account.' };
   }
-  if (!hasDisplay()) {
+  if (!terminal && !hasDisplay()) {
     return {
       signedIn: false,
       service,
@@ -157,9 +154,16 @@ export async function login(service, { silent = true, interactive = true, timeou
       reason: `There is no display to open a sign-in window on. Sign in from a terminal instead: \`${TERMINAL_COMMAND[service]}\`.`,
     };
   }
-  const r = await attempt(svc, { headless: false, timeoutMs, onOpen });
-  if (r.ok) return { signedIn: true, service, mode: 'interactive', browser: browserInfo, passwordRejected: r.passwordRejected, ...r.saved };
-  return { signedIn: false, service, mode: 'interactive', browser: browserInfo, passwordRejected: r.passwordRejected, reason: 'Sign-in was not completed (timed out or the window was closed).' };
+  const mode = terminal ? 'terminal' : 'interactive';
+  try {
+    const r = await attempt(svc, { headless: Boolean(terminal), timeoutMs, onOpen, terminal, credentials: creds });
+    if (r.ok) return { signedIn: true, service, mode, browser: browserInfo, ...r.saved };
+  } catch (e) {
+    if (!(e instanceof CredentialsRejected)) throw e;
+    if (!credentials) await forgetCredentials(account).catch(() => {});
+    return { signedIn: false, service, mode, needsCredentials: true, passwordRejected: !credentials, browser: browserInfo, reason: e.message };
+  }
+  return { signedIn: false, service, mode, browser: browserInfo, reason: 'Sign-in was not completed (timed out or the window was closed).' };
 }
 
 /**
@@ -167,7 +171,8 @@ export async function login(service, { silent = true, interactive = true, timeou
  * (AccountChoiceError when several are saved and none was chosen). With
  * `newAccount`, or when no account is saved yet, a new person signs in to
  * Minerva with a fresh browser profile and the account is named after their
- * Minerva username. Resolves like login(), plus `account`.
+ * Minerva username. Credentials that worked are saved for the account.
+ * Resolves like login(), plus `account`.
  */
 export async function loginAccount(service, { account, newAccount = false, ...opts } = {}) {
   if (account && !accountExists(account)) {
@@ -177,6 +182,7 @@ export async function loginAccount(service, { account, newAccount = false, ...op
     if (service !== 'minerva') {
       throw new Error('A new account starts with a Minerva sign-in, which names it. Sign in to Minerva first, then to Gradescope for that account.');
     }
+    if (!opts.credentials) return { signedIn: false, service, needsCredentials: true, reason: 'A new account needs its username and password.' };
     const pending = startNewAccount();
     try {
       // A fresh profile has nothing to refresh silently.
@@ -187,7 +193,7 @@ export async function loginAccount(service, { account, newAccount = false, ...op
       }
       const name = finishNewAccount(pending, r.userName);
       const both = await withAccount(name, () => alsoSignIn('minerva', r));
-      return { ...both, account: name, newAccount: true };
+      return { ...both, ...(await keepCredentials(name, opts.credentials)), account: name, newAccount: true };
     } catch (e) {
       discardNewAccount(pending);
       throw e;
@@ -195,7 +201,17 @@ export async function loginAccount(service, { account, newAccount = false, ...op
   }
   const name = account ?? currentAccount();
   const r = await withAccount(name, async () => alsoSignIn(service, await login(service, opts)));
-  return { ...r, account: name };
+  return { ...r, ...(r.signedIn && opts.credentials ? await keepCredentials(name, opts.credentials) : {}), account: name };
+}
+
+// The sign-in worked, so a store that can't save is reported, not thrown.
+async function keepCredentials(account, credentials) {
+  try {
+    await saveCredentials(account, credentials);
+    return { credentialsSaved: true };
+  } catch (e) {
+    return { credentialsSaved: false, saveError: e.message };
+  }
 }
 
 const OTHER = { minerva: 'gradescope', gradescope: 'minerva' };

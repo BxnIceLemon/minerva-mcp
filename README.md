@@ -2,15 +2,14 @@
 
 **English** | [简体中文](README_zh.md)
 
-An unofficial MCP server and command-line tool for the University of Leeds' Minerva (Blackboard Learn Ultra) and Gradescope. It follows the approach of [campus-cli](https://github.com/alejooroncoy/campus-cli). You sign in yourself in a real browser window, and the tools reuse that session. Minerva data comes from the Blackboard REST API. Gradescope data comes from the same pages and JSON its website uses, because Gradescope has no API for students.
+An unofficial MCP server and command-line tool for the University of Leeds' Minerva (Blackboard Learn Ultra) and Gradescope. It follows the approach of [campus-cli](https://github.com/alejooroncoy/campus-cli). You sign in with your own University account, and the tools reuse that session. Minerva data comes from the Blackboard REST API. Gradescope data comes from the same pages and JSON its website uses, because Gradescope has no API for students.
 
 On Minerva you can also submit files or text to Ultra assignments. On Gradescope you can also upload and resubmit (or submit code from a connected GitHub or Bitbucket repository), answer online assignments, assign PDF pages to questions, make an earlier submission the active one, add or remove group members, and send or edit regrade requests. These are the only actions that change anything.
 
 ## Security
 
-- Sign-in happens in your system default browser (Edge, Chrome, Brave and other Chromium browsers). You type your password and MFA code there yourself; the code never sees them, unless you choose to save your password (next point).
-- Saving your password is optional (`npm run save-password`). It goes into your operating system's encrypted credential store (Keychain on macOS, Credential Manager on Windows, Secret Service on Linux), never into a file here, and is only filled into Microsoft's own sign-in page. MFA always stays with you. Be aware that other programs running as you, including an AI agent with shell access, may be able to read that store; if that worries you, don't save it.
-- In the optional terminal sign-in (`--terminal`) you type your password in the terminal and it is filled straight into Microsoft's own form in a hidden window. It is never logged or sent anywhere else, and the MCP tools never accept a password.
+- You type your username and password in a terminal window, never in the browser or in a chat. They are filled straight into Microsoft's own sign-in page, and once they have worked they are saved in your operating system's encrypted credential store: Keychain on macOS, Credential Manager on Windows, Secret Service on Linux. They are never written to a file here, logged, or sent anywhere else, and the MCP tools never accept or return a password. Be aware that other programs running as you, including an AI agent with shell access, may be able to read that store.
+- MFA always stays with you. You approve Duo in a window of your system default browser (Edge, Chrome, Brave and other Chromium browsers), or in the terminal with `--terminal`.
 - The browser runs with a dedicated profile for each saved account (`~/.minerva-mcp/accounts/<account>/browser-profile`), separate from your everyday profile. The tools never read your normal browser's cookies or saved passwords.
 - Sessions are saved per account in `~/.minerva-mcp/accounts/<account>/` (`session.json` and `gradescope-session.json`), so several people's sign-ins never mix. None of these are inside the project folder.
 - Requests only go to `minerva.leeds.ac.uk` and `www.gradescope.com`. When a file download redirects to Blackboard's file host or Gradescope's signed storage links (`*.amazonaws.com`), the session cookie is dropped. The one exception is the update check: a single request to `api.github.com` per start, with no cookies or account data (see [Updates](#updates)).
@@ -26,28 +25,26 @@ Run these commands inside this folder:
 
 ```bash
 npm install
-npm run login              # opens a browser; sign in to Minerva and the window closes itself
+npm run login              # asks for your username and password the first time; then approve Duo
 npm run login:gradescope   # sign in to Gradescope (School Credentials → University of Leeds, or open any Gradescope link from Minerva)
 npm run check              # prints your name and current courses
 ```
 
-Both logins open your default browser. Gradescope goes straight to the University of Leeds sign-in, the same Microsoft account as Minerva. So you only sign in once: after you sign in to one of them, the other is signed in silently right away with the same Microsoft sign-in.
-
-To stop typing your password, save it once per account:
+The first time, the terminal asks for your University username and password. A window of your default browser then opens with both filled in, and you only approve Duo. Once that has worked they are saved, so later sign-ins only need Duo. Gradescope goes straight to the University of Leeds sign-in, the same Microsoft account as Minerva. So you only sign in once: after you sign in to one of them, the other is signed in silently right away with the same Microsoft sign-in.
 
 ```bash
-npm run save-password      # asks for it without showing it; add -- --account NAME to pick the account
-npm run forget-password    # delete it again
+npm run login -- --new-password    # type a new username and password (add --account NAME to pick the account)
+npm run forget-password            # delete the saved ones
 ```
 
-From then on the sign-in window fills in your username and password and you only approve Duo. It is tried once: if Microsoft refuses it (say, after you changed it), it is deleted and you sign in by hand. Background refreshes never use it, so you don't get unexpected Duo pushes. Linux needs a running Secret Service such as GNOME Keyring or KWallet.
+Saved credentials are tried once: if Microsoft refuses them (say, after you changed your password), they are deleted and you are asked again. Background refreshes never use them, so you don't get unexpected Duo pushes. Linux needs a running Secret Service such as GNOME Keyring or KWallet; without one you can still sign in, but nothing is saved and you are asked each time.
 
 Sessions expire after a few hours, but you rarely need to sign in again:
 
 - **Silent refresh.** Every login first tries a hidden window. If Microsoft still remembers you ("Stay signed in"), the session is renewed in a few seconds with no window.
-- **CLI.** When a `minerva` or `gradescope` command finds its session expired, it refreshes silently and retries. If you have to sign in, it asks whether to open the sign-in page.
+- **CLI.** When a `minerva` or `gradescope` command finds its session expired, it refreshes silently and retries. If you have to sign in, it asks first.
 - **Terminal sign-in.** On a server or over SSH, sign in without a window: see below.
-- **Agent.** When an MCP tool finds its session expired, the server first renews it silently with that account's browser profile and runs the call again, so you usually notice nothing. (A tool that changes something, such as a submission, is not re-run by itself; the agent calls it again.) Only if that doesn't work does the tool report the expired session; the agent (any MCP client) then calls `minerva_login` or `gradescope_login` itself. If you need to act, the University sign-in page opens in your default browser and the agent asks you to finish signing in.
+- **Agent.** When an MCP tool finds its session expired, the server first renews it silently with that account's browser profile and runs the call again, so you usually notice nothing. (A tool that changes something, such as a submission, is not re-run by itself; the agent calls it again.) Only if that doesn't work does the tool report the expired session; the agent (any MCP client) then calls `minerva_login` or `gradescope_login` itself. With saved credentials you then only approve Duo. If none are saved for the account, a terminal window opens in front of you to type them in, and the sign-in goes on from there.
 
 ### Several accounts
 
@@ -74,7 +71,7 @@ gradescope login --terminal                 # Gradescope
 npm run login -- --terminal --mfa passcode  # type a Duo passcode instead of approving a push
 ```
 
-The browser runs hidden. You're asked for your University username (`ab12cd` becomes `ab12cd@leeds.ac.uk`) and password, then Duo sends a push to your phone; if Duo shows a number, the terminal tells you which one to enter in Duo Mobile. `--mfa` chooses `push` (default), `passcode` (Duo Mobile or hardware token), `sms` or `call`. If a push times out you can retry or switch to a passcode. It answers "Stay signed in" and Duo's "Is this your device?" with yes, so later logins usually refresh silently.
+The browser runs hidden. You're asked for your University username (`ab12cd` becomes `ab12cd@leeds.ac.uk`) and password if none are saved, then Duo sends a push to your phone; if Duo shows a number, the terminal tells you which one to enter in Duo Mobile. `--mfa` chooses `push` (default), `passcode` (Duo Mobile or hardware token), `sms` or `call`. If a push times out you can retry or switch to a passcode. It answers "Stay signed in" and Duo's "Is this your device?" with yes, so later logins usually refresh silently.
 
 Terminal sign-in is used automatically on Linux when there is no display. Without Edge or Chrome installed, run `npx playwright-core install chromium` once in this folder.
 
@@ -190,7 +187,7 @@ Restart Codex afterwards. The tools work the same in Codex. With the default 60 
 | `minerva_check_update` | Check GitHub for a newer version and list what it adds |
 | `minerva_update` | Update this copy to the latest version (needs `confirm: true`) |
 | `minerva_status` | Check whether you're signed in and when the session expires (lists every account when none is chosen) |
-| `minerva_login` | Refresh or start a Minerva sign-in; opens your default browser if you need to act |
+| `minerva_login` | Refresh or start a Minerva sign-in; opens a terminal window for your username and password if none are saved |
 | `minerva_whoami` | Show the signed-in user |
 | `minerva_list_courses` | List your courses, optionally filtered by code or name |
 | `minerva_list_announcements` | Announcements for a course |
@@ -204,7 +201,7 @@ Restart Codex afterwards. The tools work the same in Codex. With the default 60 
 | `minerva_api_get` | GET any `/learn/api/public/` endpoint directly |
 | `minerva_submit` | Submit files or text to an Ultra assignment (needs `confirm: true`) |
 | `gradescope_status` | Check whether you're signed in to Gradescope |
-| `gradescope_login` | Refresh or start a Gradescope sign-in through Leeds SSO; opens your default browser if needed |
+| `gradescope_login` | Refresh or start a Gradescope sign-in through Leeds SSO, with the same username and password |
 | `gradescope_list_courses` | Your Gradescope courses by term, newest first |
 | `gradescope_list_assignments` | Assignments in a course: submission status, score, release, due and late-due dates |
 | `gradescope_upcoming` | Gradescope assignments due this term in the next N days |
@@ -233,7 +230,7 @@ Gradescope answers are never shortened (autograder output included). Each `grade
 - `MINERVA_BROWSER`: the browser for sign-in, as a path to its executable or a channel (`msedge`, `chrome`). Defaults to your system default browser. If that is Firefox or Safari, which can't be automated, an installed Edge or Chrome is used instead.
 - `MINERVA_MCP_HOME`: the session folder. Defaults to `~/.minerva-mcp`.
 - `MINERVA_DOWNLOAD_DIR`: the download folder. Defaults to `~/Downloads/minerva`.
-- `GRADESCOPE_SSO_PATH`: Gradescope's school sign-in path. Defaults to the University of Leeds; set it to an empty value to use the plain Gradescope login page.
+- `GRADESCOPE_SSO_PATH`: Gradescope's school sign-in path. Defaults to the University of Leeds.
 - `MINERVA_ACCOUNT`: the saved account to use, instead of being asked. Same as `--account`.
 - `MINERVA_NO_UPDATE_CHECK`: set to `1` to stop the MCP server from checking GitHub for a newer version when it starts.
 - `MINERVA_NO_AUTO_LOGIN`: set to `1` to stop the CLI and the MCP server from refreshing an expired session by themselves.

@@ -1,9 +1,18 @@
-// Saved passwords and filling them in, with a fake store and a fake page.
+// Saved credentials and filling them in, with a fake store and a fake page.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { savePassword, savedPassword, forgetPassword, setStoreForTests } from '../src/password.js';
-import { autofill } from '../src/sso.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-password-test-'));
+process.env.MINERVA_MCP_HOME = home;
+after(() => fs.rmSync(home, { recursive: true, force: true }));
+const { saveCredentials, savedCredentials, forgetCredentials, setStoreForTests } = await import('../src/password.js');
+const { loginAccount } = await import('../src/auth.js');
+const { autofill, CredentialsRejected } = await import('../src/sso.js');
+
+const SERVICES = ['minerva', 'gradescope'];
 const HOST = 'login.microsoftonline.com';
 const screen = (over) => ({ host: HOST, title: '', text: '', proofs: [], msNumber: '', msError: '', duoCode: '', ...over });
 
@@ -37,12 +46,11 @@ test('fills username and password once each, and leaves Duo alone', async () => 
   ]);
 });
 
-test('a refused password is reported and not tried again', async () => {
-  let rejected = 0;
+test('a refused username or password ends the sign-in after one try', async () => {
   const wrong = screen({ password: true, msError: 'Your account or password is incorrect.' });
-  const log = await play([screen({ password: true }), wrong, screen({ password: true })], { onRejected: () => rejected++ });
-  assert.equal(rejected, 1);
-  assert.equal(log.filter((l) => l.includes('made-up')).length, 1);
+  await assert.rejects(play([screen({ password: true }), wrong, screen({ password: true })]), CredentialsRejected);
+  const unknown = screen({ username: true, msError: 'This username may be incorrect.' });
+  await assert.rejects(play([screen({ username: true }), unknown]), CredentialsRejected);
 });
 
 test('the password is never typed into another site', async () => {
@@ -51,21 +59,45 @@ test('the password is never typed into another site', async () => {
   }
 });
 
-test('passwords are kept per account, and an unreadable store counts as none', async () => {
+function fakeStore() {
   const store = new Map();
-  after(() => setStoreForTests(async () => { throw new Error('closed'); }));
-  setStoreForTests(async (a) => ({
-    setPassword: async (p) => void store.set(a, p),
-    getPassword: async () => store.get(a) ?? null,
-    deletePassword: async () => store.delete(a),
+  setStoreForTests(async (key) => ({
+    setPassword: async (p) => void store.set(key, p),
+    getPassword: async () => store.get(key) ?? null,
+    deletePassword: async () => store.delete(key),
   }));
-  await savePassword('one', 'made-up');
-  assert.equal(await savedPassword('one'), 'made-up');
-  assert.equal(await savedPassword('two'), null);
-  assert.equal(await savedPassword(null), null);
-  assert.equal(await forgetPassword('one'), true);
-  assert.equal(await forgetPassword('one'), false);
-  setStoreForTests(async () => { throw new Error('no store'); });
-  assert.equal(await savedPassword('one'), null);
-  await assert.rejects(savePassword('one', 'x'), /credential store: no store/);
+  return store;
+}
+const broken = async () => {
+  throw new Error('no store');
+};
+after(() => setStoreForTests(broken));
+
+test('credentials are kept per account, and an unreadable store counts as none', async () => {
+  const store = fakeStore();
+  const c = { username: 'someone', password: 'pä ss"1\\' };
+  await saveCredentials('one', c);
+  assert.deepEqual(await savedCredentials('one'), c);
+  assert.equal(await savedCredentials('two'), null);
+  assert.equal(await savedCredentials(null), null);
+  store.set('ab12cd', 'only-a-password');
+  assert.deepEqual(await savedCredentials('ab12cd'), { username: 'ab12cd', password: 'only-a-password' });
+  assert.equal(await forgetCredentials('one'), true);
+  assert.equal(await forgetCredentials('one'), false);
+  setStoreForTests(broken);
+  assert.equal(await savedCredentials('one'), null);
+  await assert.rejects(saveCredentials('one', c), /credential store: no store/);
+});
+
+test('without saved credentials no browser opens: they have to be typed in the terminal', async () => {
+  fakeStore();
+  fs.mkdirSync(path.join(home, 'accounts', 'ab12cd'), { recursive: true });
+  for (const service of SERVICES) {
+    const r = await loginAccount(service, { account: 'ab12cd', silent: false, onOpen: () => assert.fail('opened a window') });
+    assert.equal(r.signedIn, false);
+    assert.equal(r.needsCredentials, true);
+  }
+  assert.equal((await loginAccount(SERVICES[0], { newAccount: true })).needsCredentials, true);
+  assert.deepEqual(fs.readdirSync(path.join(home, 'accounts')), ['ab12cd'], 'no half-made account is left behind');
+  assert.ok(!fs.existsSync(path.join(home, 'accounts', 'ab12cd', 'browser-profile')));
 });

@@ -2,15 +2,14 @@
 
 [English](README.md) | **简体中文**
 
-非官方的利兹大学 Minerva（Blackboard Learn Ultra）和 Gradescope 工具，包含一个 MCP 服务器和一个命令行工具。思路参考 [campus-cli](https://github.com/alejooroncoy/campus-cli)：你在真实浏览器里自己登录，工具复用这个会话。Minerva 的数据来自 Blackboard 的 REST API。Gradescope 没有给学生开放的 API，所以用的是它网站本身调用的页面和 JSON 接口。
+非官方的利兹大学 Minerva（Blackboard Learn Ultra）和 Gradescope 工具，包含一个 MCP 服务器和一个命令行工具。思路参考 [campus-cli](https://github.com/alejooroncoy/campus-cli)：你用自己的学校账号登录，工具复用这个会话。Minerva 的数据来自 Blackboard 的 REST API。Gradescope 没有给学生开放的 API，所以用的是它网站本身调用的页面和 JSON 接口。
 
 Minerva 还支持向 Ultra 作业提交文件或文字。Gradescope 还支持上传和重新提交（代码作业也可以直接从已关联的 GitHub 或 Bitbucket 仓库提交）、作答在线作业、给 PDF 的每道题分配页面、把以前的某次提交设为当前有效提交、增删小组成员、提交和修改重评申请，整个项目里会改动数据的只有这些操作。
 
 ## 安全性
 
-- 登录在系统默认浏览器里进行，支持 Edge、Chrome、Brave 等 Chromium 内核的浏览器。密码和 MFA 都由你自己在浏览器里输入，代码接触不到，除非你选择保存密码（见下一条）。
-- 保存密码是可选的（`npm run save-password`）。密码存进操作系统自带的加密凭据库（macOS 钥匙串、Windows 凭据管理器、Linux Secret Service），不会写进本项目的任何文件，只会填进 Microsoft 自己的登录页。MFA 始终由你自己完成。注意：以你的身份运行的其他程序（包括能执行命令的 AI Agent）有可能读到这个凭据库，介意的话就不要保存。
-- 可选的终端登录（`--terminal`）：你在终端里输入密码，它被直接填进隐藏窗口里 Microsoft 自己的表单，不会记录或发往别处；MCP 工具也从不接收密码。
+- 用户名和密码只在终端窗口里输入，不在浏览器里，也不在聊天里。它们会被直接填进 Microsoft 自己的登录页；登录成功后，保存在操作系统自带的加密凭据库里：macOS 钥匙串、Windows 凭据管理器、Linux Secret Service。它们不会写进本项目的任何文件，不会被记录或发往别处，MCP 工具也从不接收或返回密码。注意：以你的身份运行的其他程序（包括能执行命令的 AI Agent）有可能读到这个凭据库。
+- MFA 始终由你自己完成：在系统默认浏览器（Edge、Chrome、Brave 等 Chromium 内核的浏览器）的窗口里通过 Duo 验证，加 `--terminal` 则在终端里完成。
 - 每个已保存的账号都有自己的专用浏览器配置（`~/.minerva-mcp/accounts/<账号>/browser-profile`），和你日常用的配置分开。工具不会读取你平时浏览器里的 cookie 或保存的密码。
 - 会话按账号保存在 `~/.minerva-mcp/accounts/<账号>/`（`session.json` 和 `gradescope-session.json`），多个人的登录状态不会混在一起，也都不在项目目录里。
 - 请求只发往 `minerva.leeds.ac.uk` 和 `www.gradescope.com`。文件下载跳转到 Blackboard 的文件域名，或 Gradescope 带签名的存储链接（`*.amazonaws.com`）时，会去掉 cookie。唯一的例外是更新检查：每次启动向 `api.github.com` 发一个请求，不带 cookie，也不带账号信息（见[更新](#更新)）。
@@ -26,28 +25,26 @@ Minerva 还支持向 Ultra 作业提交文件或文字。Gradescope 还支持上
 
 ```bash
 npm install
-npm run login              # 弹出浏览器，登录 Minerva，成功后窗口自动关闭
+npm run login              # 第一次会询问用户名和密码，然后通过 Duo 验证
 npm run login:gradescope   # 登录 Gradescope（选 School Credentials → University of Leeds，或从 Minerva 里点开任意 Gradescope 链接）
 npm run check              # 打印你的名字和当前课程列表
 ```
 
-两个登录命令都会打开你的默认浏览器。Gradescope 会直接跳到利兹大学的单点登录，用的是和 Minerva 同一个 Microsoft 账号。所以只需登录一次：登录其中一个后，另一个会马上用同一个 Microsoft 登录静默登上。
-
-不想每次输密码，可以给每个账号保存一次：
+第一次登录时，终端会询问你的学校用户名和密码。然后默认浏览器会打开一个已经填好的登录窗口，你只需要通过 Duo 验证。登录成功后用户名和密码会保存下来，以后登录只需要过 Duo。Gradescope 会直接跳到利兹大学的单点登录，用的是和 Minerva 同一个 Microsoft 账号。所以只需登录一次：登录其中一个后，另一个会马上用同一个 Microsoft 登录静默登上。
 
 ```bash
-npm run save-password      # 输入时不显示；加 -- --account 账号名 指定账号
-npm run forget-password    # 删除已保存的密码
+npm run login -- --new-password    # 重新输入用户名和密码（加 --account 账号名 指定账号）
+npm run forget-password            # 删除已保存的
 ```
 
-之后登录窗口会自动填好用户名和密码，你只需要通过 Duo 验证。保存的密码只会尝试一次：如果 Microsoft 不接受（比如你改过密码），它会被删除，由你手动登录。后台静默续期不会用到它，所以不会突然收到 Duo 推送。Linux 需要有正在运行的 Secret Service，比如 GNOME Keyring 或 KWallet。
+保存的用户名和密码每次只尝试一次：如果 Microsoft 不接受（比如你改过密码），它们会被删除，并让你重新输入。后台静默续期不会用到它们，所以不会突然收到 Duo 推送。Linux 需要有正在运行的 Secret Service，比如 GNOME Keyring 或 KWallet；没有的话仍然能登录，但不会保存，每次都要输入。
 
 会话几个小时后就会过期，但一般不需要你重新登录：
 
 - **静默续期**：每次登录都会先在后台的隐藏窗口里尝试。只要 Microsoft 还记得你（“保持登录”），几秒内就能续上，不会弹出窗口。
-- **CLI**：`minerva` 和 `gradescope` 命令发现会话过期时，会先静默续期，再自动重试。如果需要你亲自登录，会先问你要不要打开登录页。
+- **CLI**：`minerva` 和 `gradescope` 命令发现会话过期时，会先静默续期，再自动重试。如果需要你亲自登录，会先问你。
 - **终端登录**：在服务器上或通过 SSH 时，可以不开窗口登录，见下文。
-- **Agent**：MCP 工具发现会话过期时，服务器会先用该账号的浏览器配置静默续期，再把这次调用重跑一遍，你通常察觉不到。（会改动数据的工具，比如提交作业，不会自动重跑，由 Agent 再调用一次。）只有静默续期不成功时，工具才会报告会话过期，Agent（任何 MCP 客户端）再自己调用 `minerva_login` 或 `gradescope_login`。需要你操作时，学校的登录页会在默认浏览器里打开，Agent 会提示你完成登录。
+- **Agent**：MCP 工具发现会话过期时，服务器会先用该账号的浏览器配置静默续期，再把这次调用重跑一遍，你通常察觉不到。（会改动数据的工具，比如提交作业，不会自动重跑，由 Agent 再调用一次。）只有静默续期不成功时，工具才会报告会话过期，Agent（任何 MCP 客户端）再自己调用 `minerva_login` 或 `gradescope_login`。已保存用户名和密码时，你只需要过 Duo。这个账号没有保存过时，会在你面前弹出一个终端窗口让你输入，然后接着完成登录。
 
 ### 多个账号
 
@@ -74,7 +71,7 @@ gradescope login --terminal                 # Gradescope
 npm run login -- --terminal --mfa passcode  # 输入 Duo 验证码，而不是批准推送
 ```
 
-浏览器在后台无窗口运行。终端会依次询问学校用户名（`ab12cd` 会自动补成 `ab12cd@leeds.ac.uk`）和密码，然后 Duo 向你的手机发送推送；如果 Duo 显示数字，终端会告诉你在 Duo Mobile 里输入哪个。`--mfa` 可选 `push`（默认）、`passcode`（Duo Mobile 或硬件令牌）、`sms`、`call`。推送超时后可以重试或改用验证码。它会对“保持登录状态”和 Duo 的“这是你的设备吗？”选“是”，所以之后的登录通常能静默续期。
+浏览器在后台无窗口运行。没有保存过时，终端会依次询问学校用户名（`ab12cd` 会自动补成 `ab12cd@leeds.ac.uk`）和密码，然后 Duo 向你的手机发送推送；如果 Duo 显示数字，终端会告诉你在 Duo Mobile 里输入哪个。`--mfa` 可选 `push`（默认）、`passcode`（Duo Mobile 或硬件令牌）、`sms`、`call`。推送超时后可以重试或改用验证码。它会对“保持登录状态”和 Duo 的“这是你的设备吗？”选“是”，所以之后的登录通常能静默续期。
 
 在没有显示器的 Linux 上会自动使用终端登录。如果没装 Edge 或 Chrome，先在本目录运行一次 `npx playwright-core install chromium`。
 
@@ -190,7 +187,7 @@ tool_timeout_sec = 300   # 等待登录或等 autograder 跑完，可能超过 C
 | `minerva_check_update` | 检查 GitHub 上有没有新版本，并列出新增的改动 |
 | `minerva_update` | 把当前副本更新到最新版（需要 `confirm: true`） |
 | `minerva_status` | 检查是否已登录，以及会话何时过期（没选定账号时列出所有账号） |
-| `minerva_login` | 续期或重新登录 Minerva；需要你操作时会打开默认浏览器 |
+| `minerva_login` | 续期或重新登录 Minerva；没有保存过用户名和密码时会打开终端窗口让你输入 |
 | `minerva_whoami` | 当前用户 |
 | `minerva_list_courses` | 课程列表，可按代码或名称筛选 |
 | `minerva_list_announcements` | 某门课的公告 |
@@ -204,7 +201,7 @@ tool_timeout_sec = 300   # 等待登录或等 autograder 跑完，可能超过 C
 | `minerva_api_get` | 直接 GET 任意 `/learn/api/public/` 接口 |
 | `minerva_submit` | 向 Ultra 作业提交文件或文字（需要 `confirm: true`） |
 | `gradescope_status` | 检查 Gradescope 是否已登录 |
-| `gradescope_login` | 通过 Leeds 单点登录续期或重新登录 Gradescope；需要时会打开默认浏览器 |
+| `gradescope_login` | 通过 Leeds 单点登录续期或重新登录 Gradescope，用同一份用户名和密码 |
 | `gradescope_list_courses` | Gradescope 课程列表（按学期，最新在前） |
 | `gradescope_list_assignments` | 某门课的作业：提交状态、分数、发布 / 截止 / 迟交截止时间 |
 | `gradescope_upcoming` | 本学期 N 天内要交的 Gradescope 作业 |
@@ -233,7 +230,7 @@ Gradescope 工具的返回结果不会被截断，autograder 的输出也是完�
 - `MINERVA_BROWSER`：登录用的浏览器，可以填可执行文件路径，也可以填通道名（`msedge`、`chrome`）。默认用系统默认浏览器。如果默认浏览器是无法自动化的 Firefox 或 Safari，会改用已安装的 Edge 或 Chrome。
 - `MINERVA_MCP_HOME`：会话目录，默认 `~/.minerva-mcp`
 - `MINERVA_DOWNLOAD_DIR`：下载目录，默认 `~/Downloads/minerva`
-- `GRADESCOPE_SSO_PATH`：Gradescope 学校单点登录的路径，默认是利兹大学的。设为空值则改用 Gradescope 的普通登录页。
+- `GRADESCOPE_SSO_PATH`：Gradescope 学校单点登录的路径，默认是利兹大学的。
 - `MINERVA_ACCOUNT`：要用的已保存账号，设置后不再询问。等同于 `--account`。
 - `MINERVA_NO_UPDATE_CHECK`：设为 `1` 后，MCP 服务器启动时不再去 GitHub 检查新版本。
 - `MINERVA_NO_AUTO_LOGIN`：设为 `1` 后，CLI 和 MCP 服务器都不会在会话过期时自动续期。

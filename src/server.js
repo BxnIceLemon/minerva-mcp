@@ -253,11 +253,11 @@ for (const [service, label] of [
     `${service}_login`,
     `Sign in to ${label} or refresh an expired session. Call this whenever a ${label} tool says the session expired or you are not signed in. ` +
       'Each saved account has its own sign-in; with several, pass account (the user is asked when you leave it out). ' +
-      'It first refreshes silently (a few seconds, no window). If the user has to sign in, it opens the University sign-in page in their default browser: ' +
-      'tell the user a browser window opened and ask them to sign in there. If the result says waitingForUser, call again after the user says they are done. ' +
-      'On a machine with no display it returns the terminal command the user should run to sign in there. ' +
-      'Never ask the user for their password; they type it in the browser or their own terminal. ' +
-      'If they are tired of typing it, they can run `npm run save-password` in the minerva-mcp folder themselves: it is kept in the system credential store and filled in from then on, leaving only the second factor.',
+      'It first refreshes silently (a few seconds, no window). Otherwise it signs in with the username and password saved in the system credential store, and the user only approves the second factor (Duo). ' +
+      'When none are saved for the account, or they are refused, it opens a terminal window in front of the user to type them in: tell the user to do that. ' +
+      'If the result says waitingForUser, call again after the user says they are done. ' +
+      'If no window can be opened it returns the command the user should run themselves. ' +
+      'Never ask the user for their password, and never run commands that read it.',
     {
       waitSeconds,
       account: accountParam,
