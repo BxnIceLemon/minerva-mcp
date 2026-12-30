@@ -8,8 +8,9 @@ Minerva 还支持向 Ultra 作业提交文件或文字。Gradescope 还支持上
 
 ## 安全性
 
-- 登录在系统默认浏览器里进行，支持 Edge、Chrome、Brave 等 Chromium 内核的浏览器。密码和 MFA 都由你自己在浏览器里输入，代码接触不到。
-- 可选的终端登录（`--terminal`）是唯一的例外：你在终端里输入密码，它被直接填进隐藏窗口里 Microsoft 自己的表单，不会保存、记录或发往别处；MCP 工具也从不接收密码。
+- 登录在系统默认浏览器里进行，支持 Edge、Chrome、Brave 等 Chromium 内核的浏览器。密码和 MFA 都由你自己在浏览器里输入，代码接触不到，除非你选择保存密码（见下一条）。
+- 保存密码是可选的（`npm run save-password`）。密码存进操作系统自带的加密凭据库（macOS 钥匙串、Windows 凭据管理器、Linux Secret Service），不会写进本项目的任何文件，只会填进 Microsoft 自己的登录页。MFA 始终由你自己完成。注意：以你的身份运行的其他程序（包括能执行命令的 AI Agent）有可能读到这个凭据库，介意的话就不要保存。
+- 可选的终端登录（`--terminal`）：你在终端里输入密码，它被直接填进隐藏窗口里 Microsoft 自己的表单，不会记录或发往别处；MCP 工具也从不接收密码。
 - 每个已保存的账号都有自己的专用浏览器配置（`~/.minerva-mcp/accounts/<账号>/browser-profile`），和你日常用的配置分开。工具不会读取你平时浏览器里的 cookie 或保存的密码。
 - 会话按账号保存在 `~/.minerva-mcp/accounts/<账号>/`（`session.json` 和 `gradescope-session.json`），多个人的登录状态不会混在一起，也都不在项目目录里。
 - 请求只发往 `minerva.leeds.ac.uk` 和 `www.gradescope.com`。文件下载跳转到 Blackboard 的文件域名，或 Gradescope 带签名的存储链接（`*.amazonaws.com`）时，会去掉 cookie。唯一的例外是更新检查：每次启动向 `api.github.com` 发一个请求，不带 cookie，也不带账号信息（见[更新](#更新)）。
@@ -31,6 +32,15 @@ npm run check              # 打印你的名字和当前课程列表
 ```
 
 两个登录命令都会打开你的默认浏览器。Gradescope 会直接跳到利兹大学的单点登录，用的是和 Minerva 同一个 Microsoft 账号。所以只需登录一次：登录其中一个后，另一个会马上用同一个 Microsoft 登录静默登上。
+
+不想每次输密码，可以给每个账号保存一次：
+
+```bash
+npm run save-password      # 输入时不显示；加 -- --account 账号名 指定账号
+npm run forget-password    # 删除已保存的密码
+```
+
+之后登录窗口会自动填好用户名和密码，你只需要通过 Duo 验证。保存的密码只会尝试一次：如果 Microsoft 不接受（比如你改过密码），它会被删除，由你手动登录。后台静默续期不会用到它，所以不会突然收到 Duo 推送。Linux 需要有正在运行的 Secret Service，比如 GNOME Keyring 或 KWallet。
 
 会话几个小时后就会过期，但一般不需要你重新登录：
 

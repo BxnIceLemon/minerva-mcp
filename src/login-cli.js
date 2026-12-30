@@ -2,7 +2,7 @@
 // and `gradescope login`.
 import { parseArgs } from 'node:util';
 import { createInterface } from 'node:readline/promises';
-import { loginAccount, LABELS } from './auth.js';
+import { loginAccount, LABELS, PASSWORD_REJECTED } from './auth.js';
 import { hasDisplay } from './browser.js';
 import { MFA_METHODS } from './sso.js';
 import { sessionFile, currentAccount, accountExists, accountInfo, listAccounts, AccountChoiceError } from './accounts.js';
@@ -26,7 +26,7 @@ async function ask(question) {
 }
 
 // Reads a line without echoing it.
-function askHidden(question) {
+export function askHidden(question) {
   const { stdin, stderr } = process;
   if (!stdin.isTTY) return ask(question);
   stderr.write(question);
@@ -136,12 +136,13 @@ export async function runLoginCli(service, opts) {
       newAccount,
       silent,
       terminal: terminal ? { io: terminalIo, username, mfa } : undefined,
-      onOpen: (b) =>
+      onOpen: (b, { autofill } = {}) =>
         console.log(
           `Opened ${b.name}${b.source === 'system default' ? ' (your default browser)' : ''}. ` +
-            `Sign in there; the window closes by itself when you're done.${b.note ? `\nNote: ${b.note}.` : ''}`,
+            `${autofill ? 'Your saved password is filled in; just approve the second factor' : 'Sign in there'}; the window closes by itself when you're done.${b.note ? `\nNote: ${b.note}.` : ''}`,
         ),
     });
+    if (r.passwordRejected) console.error(PASSWORD_REJECTED);
     if (!r.signedIn) {
       console.error(r.reason ?? 'Sign-in was not completed.');
       return 1;

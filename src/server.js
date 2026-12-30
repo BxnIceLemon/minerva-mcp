@@ -256,7 +256,8 @@ for (const [service, label] of [
       'It first refreshes silently (a few seconds, no window). If the user has to sign in, it opens the University sign-in page in their default browser: ' +
       'tell the user a browser window opened and ask them to sign in there. If the result says waitingForUser, call again after the user says they are done. ' +
       'On a machine with no display it returns the terminal command the user should run to sign in there. ' +
-      'Never ask the user for their password; they type it in the browser or their own terminal.',
+      'Never ask the user for their password; they type it in the browser or their own terminal. ' +
+      'If they are tired of typing it, they can run `npm run save-password` in the minerva-mcp folder themselves: it is kept in the system credential store and filled in from then on, leaving only the second factor.',
     {
       waitSeconds,
       account: accountParam,

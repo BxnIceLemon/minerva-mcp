@@ -9,7 +9,8 @@ import { SessionError } from './client.js';
 import { loadSession } from './session.js';
 import { listAccounts, accountInfo, selectAccount, currentAccount, AccountChoiceError } from './accounts.js';
 import { login } from './auth.js';
-import { runLoginCli, loginOptions, chooseAccountCli, LOGIN_OPTIONS } from './login-cli.js';
+import { runLoginCli, loginOptions, chooseAccountCli, askHidden, LOGIN_OPTIONS } from './login-cli.js';
+import { savePassword, forgetPassword } from './password.js';
 
 const HELP = `Usage: minerva <command> [options]
 
@@ -21,6 +22,9 @@ Account
       [--new-account] signs in someone else and saves them as another account
   status                                  Show whether you are signed in
   accounts                                List saved accounts
+  save-password                           Save this account's password in the system's
+      credential store, so signing in only needs your second factor (Duo)
+  forget-password                         Delete the saved password
 
 Browse
   upcoming [--days N]                     Gradebook items due in the next N days (default 14)
@@ -75,6 +79,22 @@ async function confirm(question, yes) {
 }
 
 const commands = {
+  async 'save-password'() {
+    const account = currentAccount();
+    if (!account) throw new Error('Sign in once first (minerva login), so there is an account to save it for.');
+    if (!process.stdin.isTTY) throw new UsageError('Run this in a terminal, so the password can be typed without showing it.');
+    const password = await askHidden(`University password for ${account} (hidden): `);
+    if (!password) throw new Error('Nothing entered; nothing was saved.');
+    if ((await askHidden('Again: ')) !== password) throw new Error('The two entries differ; nothing was saved.');
+    await savePassword(account, password);
+    console.log(`Saved for ${account} in this system's credential store. Delete it with: minerva forget-password`);
+  },
+
+  async 'forget-password'() {
+    const account = currentAccount();
+    console.log(account && (await forgetPassword(account)) ? `Deleted the saved password for ${account}.` : 'No password was saved.');
+  },
+
   async login(_, o) {
     const opts = { ...loginOptions(o), ...(await chooseAccountCli(o, { login: true })) };
     if ((await runLoginCli('minerva', opts)) !== 0) throw new Error('Login was not completed');

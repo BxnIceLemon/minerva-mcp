@@ -1,7 +1,8 @@
 // Terminal sign-in: drives the University's Microsoft sign-in and Duo prompt
 // in a hidden window, asking for the username, password and second factor in
 // the terminal. The password is typed into Microsoft's own form and then
-// dropped; it is never saved, logged or sent anywhere else.
+// dropped; it is never logged or sent anywhere else. autofill() does only the
+// username and password part, in the visible window, from a saved password.
 
 const DEFAULT_DOMAIN = 'leeds.ac.uk';
 const STUCK_MS = 45 * 1000;
@@ -128,9 +129,9 @@ async function plainUserAgent(page) {
  * Walks the sign-in pages in `page` until `signal` aborts (the caller stops it
  * once the session check passes). Throws when the user cancels or a step keeps
  * failing. `io` is { ask(q), askHidden(q), say(msg) }; `options` is
- * { username, mfa }.
+ * { username, mfa, password, onRejected }. A given password is used once.
  */
-export async function driveSignIn(page, io, { username, mfa = 'push', signal } = {}) {
+export async function driveSignIn(page, io, { username, mfa = 'push', password: saved, onRejected, signal } = {}) {
   if (!MFA_METHODS.includes(mfa)) throw new Error(`Unknown MFA method "${mfa}" (use ${MFA_METHODS.join(', ')})`);
   await plainUserAgent(page);
   await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
@@ -141,6 +142,7 @@ export async function driveSignIn(page, io, { username, mfa = 'push', signal } =
   let method = mfa;
   const tries = { username: 0, password: 0, code: 0 };
   let switched = false;
+  let usedSaved = false;
 
   const once = (state, msg) => state !== last && io.say(msg);
 
@@ -184,6 +186,8 @@ export async function driveSignIn(page, io, { username, mfa = 'push', signal } =
 
       case 'ms-password-error':
         io.say(`Microsoft: ${s.msError}`);
+        if (usedSaved) await onRejected?.();
+        usedSaved = false;
         if (++tries.password >= MAX_TRIES) throw new Error('Too many failed password attempts.');
       // falls through
       case 'ms-password': {
@@ -191,7 +195,9 @@ export async function driveSignIn(page, io, { username, mfa = 'push', signal } =
           acted = false;
           break;
         }
-        let password = await io.askHidden(`Password for ${user ?? 'your account'}: `);
+        usedSaved = Boolean(saved);
+        let password = saved ?? (await io.askHidden(`Password for ${user ?? 'your account'}: `));
+        saved = null;
         if (!password) throw new Error('No password given.');
         await page.fill('input[name=passwd]', password);
         password = null;
@@ -318,5 +324,42 @@ export async function driveSignIn(page, io, { username, mfa = 'push', signal } =
 
     last = state;
     await page.waitForTimeout(acted ? 1500 : 1000).catch(() => {});
+  }
+}
+
+/**
+ * Fills the username and password in a visible sign-in window and says yes to
+ * "Stay signed in?", leaving the second factor to the user. Each step is done
+ * once: if Microsoft refuses the password, `onRejected` is called and the user
+ * takes over, so a wrong password can't lock the account.
+ */
+export async function autofill(page, { username, password, onRejected, signal, pollMs = 700 }) {
+  const next = '#idSIButton9';
+  const steps = {
+    'ms-tiles': () => page.click('#otherTile', { timeout: 5000 }),
+    'ms-username': async () => {
+      await page.fill('input[name=loginfmt]', normalizeUsername(username), { timeout: 5000 });
+      await page.click(next, { timeout: 5000 });
+    },
+    'ms-password': async () => {
+      await page.fill('input[name=passwd]', password, { timeout: 5000 });
+      await page.click(next, { timeout: 5000 });
+    },
+    'ms-external': () => page.click(next, { timeout: 5000 }),
+    'ms-kmsi': () => page.click(next, { timeout: 5000 }),
+  };
+  const done = new Set();
+  while (!signal?.aborted) {
+    const s = await page.evaluate(snapshot).catch(() => null);
+    const state = s?.host === 'login.microsoftonline.com' ? classify(s) : null;
+    if (state === 'ms-password-error' && done.has('ms-password')) {
+      await onRejected?.();
+      return;
+    }
+    if (steps[state] && !done.has(state)) {
+      done.add(state);
+      await steps[state]().catch(() => {});
+    }
+    await page.waitForTimeout(pollMs).catch(() => {});
   }
 }

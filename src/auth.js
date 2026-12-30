@@ -2,10 +2,12 @@
 // a silent refresh in a hidden window (the browser profile usually still has
 // Microsoft's "Stay signed in" state), and only opens a visible window in the
 // default browser when the user has to act. When the user does sign in, the
-// other service is signed in silently right after (see alsoSignIn). Passwords and MFA are typed by the
-// user in the browser, except in the opt-in terminal sign-in (src/sso.js),
-// where the user types them in the terminal and they go straight into
-// Microsoft's and Duo's own forms in a hidden window.
+// other service is signed in silently right after (see alsoSignIn).
+// Passwords and MFA are typed by the user in the browser, with two opt-in
+// exceptions: a password saved in the system's credential store
+// (src/password.js) is filled in, leaving only MFA; and in the terminal
+// sign-in (src/sso.js) the user types them in the terminal and they go
+// straight into Microsoft's and Duo's own forms in a hidden window.
 import { BASE_URL, GS_BASE_URL, GS_HOST, GS_SSO_PATH } from './config.js';
 import { saveSession, loadSession, minervaCookies, cookiesFor, bbRouterField } from './session.js';
 import {
@@ -20,9 +22,11 @@ import {
   discardNewAccount,
 } from './accounts.js';
 import { launch, waitFor, plainCookies, chooseBrowser, hasDisplay, LOGIN_TIMEOUT_MS } from './browser.js';
-import { driveSignIn } from './sso.js';
+import { driveSignIn, autofill } from './sso.js';
+import { savedPassword, forgetPassword } from './password.js';
 
 const SILENT_TIMEOUT_MS = 15 * 1000;
+export const PASSWORD_REJECTED = 'Microsoft refused the saved password, so it was deleted. The user can save the new one with `npm run save-password` in the minerva-mcp folder.';
 export const TERMINAL_COMMAND = { minerva: 'npm run login -- --terminal', gradescope: 'gradescope login --terminal' };
 const FALLBACK_TTL_MS = 3 * 60 * 60 * 1000;
 
@@ -85,18 +89,32 @@ const services = {
 };
 
 async function attempt(svc, { headless, timeoutMs, onOpen, terminal }) {
+  // A saved password is only used when the user asked to sign in, never by a
+  // silent refresh: it would send Duo pushes nobody is expecting.
+  const account = headless && !terminal ? null : currentAccount();
+  const password = terminal?.username ? null : await savedPassword(account);
+  let passwordRejected;
+  const onRejected = async () => {
+    passwordRejected = true;
+    await forgetPassword(account).catch(() => {});
+  };
   const { context, browser } = await launch({ headless });
   const stop = new AbortController();
   let failed;
   try {
     const page = context.pages()[0] ?? (await context.newPage());
     await page.goto(svc.startUrl, { waitUntil: 'domcontentloaded' }).catch(() => {});
-    if (!headless) onOpen?.(browser);
-    if (terminal) driveSignIn(page, terminal.io, { ...terminal, signal: stop.signal }).catch((e) => (failed = e));
+    if (!headless) onOpen?.(browser, { autofill: Boolean(password) });
+    const fill = { password, onRejected, signal: stop.signal };
+    if (terminal) {
+      driveSignIn(page, terminal.io, { ...terminal, ...fill, username: terminal.username ?? (password ? account : undefined) }).catch((e) => (failed = e));
+    } else if (password) {
+      autofill(page, { ...fill, username: account }).catch(() => {});
+    }
     const result = await waitFor(context, () => svc.check(context), timeoutMs, () => failed);
     if (failed) throw failed;
-    if (!result) return { ok: false, browser };
-    return { ok: true, browser, saved: await svc.save(context, result) };
+    if (!result) return { ok: false, browser, passwordRejected };
+    return { ok: true, browser, passwordRejected, saved: await svc.save(context, result) };
   } finally {
     stop.abort();
     await context.close().catch(() => {});
@@ -127,8 +145,8 @@ export async function login(service, { silent = true, interactive = true, timeou
   }
   if (terminal) {
     const r = await attempt(svc, { headless: true, timeoutMs, terminal });
-    if (r.ok) return { signedIn: true, service, mode: 'terminal', browser: browserInfo, ...r.saved };
-    return { signedIn: false, service, mode: 'terminal', browser: browserInfo, reason: 'Sign-in was not completed in time.' };
+    if (r.ok) return { signedIn: true, service, mode: 'terminal', browser: browserInfo, passwordRejected: r.passwordRejected, ...r.saved };
+    return { signedIn: false, service, mode: 'terminal', browser: browserInfo, passwordRejected: r.passwordRejected, reason: 'Sign-in was not completed in time.' };
   }
   if (!hasDisplay()) {
     return {
@@ -140,8 +158,8 @@ export async function login(service, { silent = true, interactive = true, timeou
     };
   }
   const r = await attempt(svc, { headless: false, timeoutMs, onOpen });
-  if (r.ok) return { signedIn: true, service, mode: 'interactive', browser: browserInfo, ...r.saved };
-  return { signedIn: false, service, mode: 'interactive', browser: browserInfo, reason: 'Sign-in was not completed (timed out or the window was closed).' };
+  if (r.ok) return { signedIn: true, service, mode: 'interactive', browser: browserInfo, passwordRejected: r.passwordRejected, ...r.saved };
+  return { signedIn: false, service, mode: 'interactive', browser: browserInfo, passwordRejected: r.passwordRejected, reason: 'Sign-in was not completed (timed out or the window was closed).' };
 }
 
 /**

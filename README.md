@@ -8,8 +8,9 @@ On Minerva you can also submit files or text to Ultra assignments. On Gradescope
 
 ## Security
 
-- Sign-in happens in your system default browser (Edge, Chrome, Brave and other Chromium browsers). You type your password and MFA code there yourself; the code never sees them.
-- The optional terminal sign-in (`--terminal`) is the one exception: you type your password in the terminal and it is filled straight into Microsoft's own form in a hidden window. It is never saved, logged or sent anywhere else, and the MCP tools never accept a password.
+- Sign-in happens in your system default browser (Edge, Chrome, Brave and other Chromium browsers). You type your password and MFA code there yourself; the code never sees them, unless you choose to save your password (next point).
+- Saving your password is optional (`npm run save-password`). It goes into your operating system's encrypted credential store (Keychain on macOS, Credential Manager on Windows, Secret Service on Linux), never into a file here, and is only filled into Microsoft's own sign-in page. MFA always stays with you. Be aware that other programs running as you, including an AI agent with shell access, may be able to read that store; if that worries you, don't save it.
+- In the optional terminal sign-in (`--terminal`) you type your password in the terminal and it is filled straight into Microsoft's own form in a hidden window. It is never logged or sent anywhere else, and the MCP tools never accept a password.
 - The browser runs with a dedicated profile for each saved account (`~/.minerva-mcp/accounts/<account>/browser-profile`), separate from your everyday profile. The tools never read your normal browser's cookies or saved passwords.
 - Sessions are saved per account in `~/.minerva-mcp/accounts/<account>/` (`session.json` and `gradescope-session.json`), so several people's sign-ins never mix. None of these are inside the project folder.
 - Requests only go to `minerva.leeds.ac.uk` and `www.gradescope.com`. When a file download redirects to Blackboard's file host or Gradescope's signed storage links (`*.amazonaws.com`), the session cookie is dropped. The one exception is the update check: a single request to `api.github.com` per start, with no cookies or account data (see [Updates](#updates)).
@@ -31,6 +32,15 @@ npm run check              # prints your name and current courses
 ```
 
 Both logins open your default browser. Gradescope goes straight to the University of Leeds sign-in, the same Microsoft account as Minerva. So you only sign in once: after you sign in to one of them, the other is signed in silently right away with the same Microsoft sign-in.
+
+To stop typing your password, save it once per account:
+
+```bash
+npm run save-password      # asks for it without showing it; add -- --account NAME to pick the account
+npm run forget-password    # delete it again
+```
+
+From then on the sign-in window fills in your username and password and you only approve Duo. It is tried once: if Microsoft refuses it (say, after you changed it), it is deleted and you sign in by hand. Background refreshes never use it, so you don't get unexpected Duo pushes. Linux needs a running Secret Service such as GNOME Keyring or KWallet.
 
 Sessions expire after a few hours, but you rarely need to sign in again:
 

@@ -3,7 +3,7 @@
 // user has to sign in, the default browser shows the University page and the
 // agent is told to ask the user to complete it. Each sign-in is for one saved
 // account, or for a new account (newAccount).
-import { loginAccount, LABELS } from './auth.js';
+import { loginAccount, LABELS, PASSWORD_REJECTED } from './auth.js';
 import { hasBrowserProfile } from './accounts.js';
 import { SessionError } from './client.js';
 
@@ -30,8 +30,9 @@ function start(service, account) {
       runLogin(service, {
         account: account ?? undefined,
         newAccount: !account,
-        onOpen: (b) => {
+        onOpen: (b, { autofill } = {}) => {
           job.windowOpen = true;
+          job.autofill = autofill;
           job.browser = b.name;
         },
       }),
@@ -116,8 +117,11 @@ export async function agentLogin(service, { account = null, waitSeconds = 45 } =
       account,
       waitingForUser: job.windowOpen,
       message: job.windowOpen
-        ? `A ${label} sign-in page${forWhom} is open in ${job.browser}. Tell the user and ask them to sign in there with ` +
-          `${account ? 'that' : 'the new'} University account (and MFA). The window closes by itself when they are done. ` +
+        ? `A ${label} sign-in page${forWhom} is open in ${job.browser}. ` +
+          (job.autofill
+            ? 'The saved username and password are filled in automatically; tell the user to only approve the second factor (Duo). '
+            : `Tell the user and ask them to sign in there with ${account ? 'that' : 'the new'} University account (and MFA). `) +
+          `The window closes by itself when they are done. ` +
           `Then call this tool again${account ? ` with account "${account}"` : ' with newAccount: true'} to confirm.`
         : `Still trying to refresh the ${label} session${forWhom} silently. Call this tool again in a few seconds.`,
     };
@@ -136,6 +140,7 @@ export async function agentLogin(service, { account = null, waitSeconds = 45 } =
       expiresAt: r.expiresAt,
       browser: r.browser?.name,
       alsoSignedIn: r.alsoSignedIn,
+      savedPassword: r.passwordRejected ? PASSWORD_REJECTED : undefined,
       note: r.alsoSignedIn
         ? r.alsoSignedIn.signedIn
           ? `${LABELS[r.alsoSignedIn.service]} was signed in too, with the same sign-in.`
@@ -143,7 +148,7 @@ export async function agentLogin(service, { account = null, waitSeconds = 45 } =
         : undefined,
     };
   }
-  return { signedIn: false, account, message: `${r.reason ?? 'Sign-in was not completed.'} Ask the user whether to try again.` };
+  return { signedIn: false, account, message: `${r.reason ?? 'Sign-in was not completed.'}${r.passwordRejected ? ` ${PASSWORD_REJECTED}` : ''} Ask the user whether to try again.` };
 }
 
 // When a call finds its session expired, renew it silently (the account's own
