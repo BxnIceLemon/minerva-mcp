@@ -12,10 +12,13 @@ import { listAccounts, accountInfo, selectAccount, currentAccount, AccountChoice
 const HELP = `Usage: gradescope <command> [options]
 
 Account
-  login                                   Sign in to Gradescope in a browser window
+  login                                   Sign in to Gradescope with your saved University
+                                          username and password, or by typing them here
+                                          the first time; you only approve Duo
+      [--new-password] asks for the username and password again
       [--terminal] [--user NAME] [--mfa push|passcode|sms|call]
-      --terminal asks for your username, password and Duo in this terminal
-      instead (the default when there is no display)
+      --terminal does Duo in this terminal too, without a window
+      (the default when there is no display)
   status                                  Show whether you are signed in
 
 Browse
@@ -574,8 +577,7 @@ async function recoverSession(o) {
   if (quiet.signedIn) return true;
   if (!process.stdin.isTTY) return false;
   const opts = { ...loginOptions(o), silent: false };
-  const where = opts.terminal ? 'here in the terminal' : 'in your browser';
-  if (!(await confirm(`Sign in to Gradescope again ${where}?`, false))) return false;
+  if (!(await confirm(`Sign in to Gradescope again?`, false))) return false;
   return (await runLoginCli('gradescope', opts)) === 0;
 }
 

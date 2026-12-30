@@ -10,17 +10,22 @@ import { loadSession } from './session.js';
 import { listAccounts, accountInfo, selectAccount, currentAccount, AccountChoiceError } from './accounts.js';
 import { login } from './auth.js';
 import { runLoginCli, loginOptions, chooseAccountCli, LOGIN_OPTIONS } from './login-cli.js';
+import { forgetCredentials } from './password.js';
 
 const HELP = `Usage: minerva <command> [options]
 
 Account
-  login                                   Sign in to Minerva in a browser window
+  login                                   Sign in to Minerva: with your saved username and
+                                          password, or by typing them here the first time;
+                                          you only approve Duo in the window that opens
+      [--new-password] asks for the username and password again
       [--terminal] [--user NAME] [--mfa push|passcode|sms|call]
-      --terminal asks for your username, password and Duo in this terminal
-      instead (the default when there is no display)
+      --terminal does Duo in this terminal too, without a window
+      (the default when there is no display)
       [--new-account] signs in someone else and saves them as another account
   status                                  Show whether you are signed in
   accounts                                List saved accounts
+  forget-password                         Delete the saved username and password
 
 Browse
   upcoming [--days N]                     Gradebook items due in the next N days (default 14)
@@ -75,6 +80,11 @@ async function confirm(question, yes) {
 }
 
 const commands = {
+  async 'forget-password'() {
+    const account = currentAccount();
+    console.log(account && (await forgetCredentials(account)) ? `Deleted the saved username and password for ${account}.` : 'Nothing was saved.');
+  },
+
   async login(_, o) {
     const opts = { ...loginOptions(o), ...(await chooseAccountCli(o, { login: true })) };
     if ((await runLoginCli('minerva', opts)) !== 0) throw new Error('Login was not completed');
@@ -200,8 +210,7 @@ async function recoverSession(o) {
   if (quiet.signedIn) return true;
   if (!process.stdin.isTTY) return false;
   const opts = { ...loginOptions(o), silent: false };
-  const where = opts.terminal ? 'here in the terminal' : 'in your browser';
-  if (!(await confirm(`Sign in to Minerva again ${where}?`, false))) return false;
+  if (!(await confirm(`Sign in to Minerva again?`, false))) return false;
   return (await runLoginCli('minerva', opts)) === 0;
 }
 

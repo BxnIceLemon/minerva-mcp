@@ -1,11 +1,14 @@
-// Terminal sign-in: drives the University's Microsoft sign-in and Duo prompt
-// in a hidden window, asking for the username, password and second factor in
-// the terminal. The password is typed into Microsoft's own form and then
-// dropped; it is never saved, logged or sent anywhere else.
+// Walks the University's Microsoft sign-in with a username and password the
+// caller already has (typed in the terminal, or from the credential store).
+// They only go into Microsoft's own form. autofill() does just that part in a
+// visible window; driveSignIn() also handles Duo, in a hidden one.
 
 const DEFAULT_DOMAIN = 'leeds.ac.uk';
 const STUCK_MS = 45 * 1000;
 const MAX_TRIES = 3;
+
+/** Microsoft doesn't accept the username or password. */
+export class CredentialsRejected extends Error {}
 
 export const MFA_METHODS = ['push', 'passcode', 'sms', 'call'];
 
@@ -127,19 +130,19 @@ async function plainUserAgent(page) {
 /**
  * Walks the sign-in pages in `page` until `signal` aborts (the caller stops it
  * once the session check passes). Throws when the user cancels or a step keeps
- * failing. `io` is { ask(q), askHidden(q), say(msg) }; `options` is
- * { username, mfa }.
+ * failing, and CredentialsRejected when Microsoft refuses the username or
+ * password: they are tried once, so a wrong password can't lock the account.
+ * `io` is { ask(q), say(msg) }.
  */
-export async function driveSignIn(page, io, { username, mfa = 'push', signal } = {}) {
+export async function driveSignIn(page, io, { username, password, mfa = 'push', signal } = {}) {
   if (!MFA_METHODS.includes(mfa)) throw new Error(`Unknown MFA method "${mfa}" (use ${MFA_METHODS.join(', ')})`);
   await plainUserAgent(page);
   await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
 
-  let user = username ? normalizeUsername(username) : null;
   let last = null;
   let since = Date.now();
   let method = mfa;
-  const tries = { username: 0, password: 0, code: 0 };
+  const tries = { code: 0 };
   let switched = false;
 
   const once = (state, msg) => state !== last && io.say(msg);
@@ -163,18 +166,15 @@ export async function driveSignIn(page, io, { username, mfa = 'push', signal } =
 
     switch (state) {
       case 'ms-username-error':
-        io.say(`Microsoft: ${s.msError}`);
-        if (++tries.username >= MAX_TRIES) throw new Error('Too many unknown usernames.');
-        user = null;
-      // falls through
+      case 'ms-password-error':
+        throw new CredentialsRejected(`Microsoft: ${s.msError}`);
+
       case 'ms-username':
-        if (state === last && state === 'ms-username') {
+        if (state === last) {
           acted = false;
           break;
         }
-        user ??= normalizeUsername(await io.ask(`University username or email (e.g. ab12cd@${DEFAULT_DOMAIN}): `));
-        if (!user) throw new Error('No username given.');
-        await page.fill('input[name=loginfmt]', user);
+        await page.fill('input[name=loginfmt]', normalizeUsername(username));
         await page.click('#idSIButton9');
         break;
 
@@ -182,22 +182,14 @@ export async function driveSignIn(page, io, { username, mfa = 'push', signal } =
         await page.click('#otherTile');
         break;
 
-      case 'ms-password-error':
-        io.say(`Microsoft: ${s.msError}`);
-        if (++tries.password >= MAX_TRIES) throw new Error('Too many failed password attempts.');
-      // falls through
-      case 'ms-password': {
-        if (state === last && state === 'ms-password') {
+      case 'ms-password':
+        if (state === last) {
           acted = false;
           break;
         }
-        let password = await io.askHidden(`Password for ${user ?? 'your account'}: `);
-        if (!password) throw new Error('No password given.');
         await page.fill('input[name=passwd]', password);
-        password = null;
         await page.click('#idSIButton9');
         break;
-      }
 
       case 'ms-external':
         // "Verification Required": the hand-off to Duo (an external MFA method).
@@ -318,5 +310,41 @@ export async function driveSignIn(page, io, { username, mfa = 'push', signal } =
 
     last = state;
     await page.waitForTimeout(acted ? 1500 : 1000).catch(() => {});
+  }
+}
+
+/**
+ * Fills the username and password in a visible sign-in window and says yes to
+ * "Stay signed in?", leaving the second factor to the user. Each step is done
+ * once, and CredentialsRejected is thrown when Microsoft refuses the username
+ * or password, so a wrong password can't lock the account.
+ */
+export async function autofill(page, { username, password, signal, pollMs = 700 }) {
+  const next = '#idSIButton9';
+  const steps = {
+    'ms-tiles': () => page.click('#otherTile', { timeout: 5000 }),
+    'ms-username': async () => {
+      await page.fill('input[name=loginfmt]', normalizeUsername(username), { timeout: 5000 });
+      await page.click(next, { timeout: 5000 });
+    },
+    'ms-password': async () => {
+      await page.fill('input[name=passwd]', password, { timeout: 5000 });
+      await page.click(next, { timeout: 5000 });
+    },
+    'ms-external': () => page.click(next, { timeout: 5000 }),
+    'ms-kmsi': () => page.click(next, { timeout: 5000 }),
+  };
+  const done = new Set();
+  while (!signal?.aborted) {
+    const s = await page.evaluate(snapshot).catch(() => null);
+    const state = s?.host === 'login.microsoftonline.com' ? classify(s) : null;
+    if ((state === 'ms-username-error' && done.has('ms-username')) || (state === 'ms-password-error' && done.has('ms-password'))) {
+      throw new CredentialsRejected(`Microsoft: ${s.msError}`);
+    }
+    if (steps[state] && !done.has(state)) {
+      done.add(state);
+      await steps[state]().catch(() => {});
+    }
+    await page.waitForTimeout(pollMs).catch(() => {});
   }
 }

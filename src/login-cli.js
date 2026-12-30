@@ -1,8 +1,9 @@
 // Shared terminal front end for `npm run login`, `npm run login:gradescope`
 // and `gradescope login`.
+import fs from 'node:fs';
 import { parseArgs } from 'node:util';
 import { createInterface } from 'node:readline/promises';
-import { loginAccount, LABELS } from './auth.js';
+import { loginAccount, LABELS, LOGIN_COMMAND, PASSWORD_REJECTED } from './auth.js';
 import { hasDisplay } from './browser.js';
 import { MFA_METHODS } from './sso.js';
 import { sessionFile, currentAccount, accountExists, accountInfo, listAccounts, AccountChoiceError } from './accounts.js';
@@ -12,6 +13,8 @@ export const LOGIN_OPTIONS = {
   user: { type: 'string' },
   mfa: { type: 'string' },
   'no-silent': { type: 'boolean' },
+  'new-password': { type: 'boolean' },
+  result: { type: 'string' }, // internal: where to report to src/terminal.js
   account: { type: 'string' },
   'new-account': { type: 'boolean' },
 };
@@ -28,7 +31,6 @@ async function ask(question) {
 // Reads a line without echoing it.
 function askHidden(question) {
   const { stdin, stderr } = process;
-  if (!stdin.isTTY) return ask(question);
   stderr.write(question);
   return new Promise((resolve, reject) => {
     let value = '';
@@ -53,7 +55,15 @@ function askHidden(question) {
   });
 }
 
-const terminalIo = { ask, askHidden, say: (msg) => console.error(msg) };
+const terminalIo = { ask, say: (msg) => console.error(msg) };
+
+async function askCredentials(username) {
+  const typed = (await ask(`University username${username ? ` [${username}]` : ' (e.g. ab12cd)'}: `)).trim() || username;
+  if (!typed) throw new Error('No username given.');
+  const password = await askHidden(`Password for ${typed} (not shown): `);
+  if (!password) throw new Error('No password given.');
+  return { username: typed, password };
+}
 
 /**
  * Options for runLoginCli from command-line flags. Terminal sign-in is used
@@ -64,6 +74,7 @@ export function loginOptions(values) {
   if (!MFA_METHODS.includes(mfa)) throw new Error(`--mfa must be one of ${MFA_METHODS.join(', ')}`);
   return {
     silent: !values['no-silent'],
+    newPassword: values['new-password'],
     terminal: values.terminal || (!hasDisplay() && process.stdin.isTTY),
     username: values.user ?? process.env.MINERVA_USERNAME,
     mfa,
@@ -118,36 +129,72 @@ export async function chooseAccountCli(values = {}, { login = false } = {}) {
   }
 }
 
+const MAX_TRIES = 3;
+
+// With --result FILE, however the command ends (also when its window is
+// closed), the outcome is left there for the MCP server that opened it.
+function reporter(file) {
+  let outcome = { signedIn: false, reason: 'The sign-in window was closed before the sign-in finished.' };
+  if (file) {
+    for (const sig of ['SIGHUP', 'SIGINT', 'SIGTERM']) process.on(sig, () => process.exit(1));
+    process.on('exit', () => {
+      fs.writeFileSync(`${file}.part`, JSON.stringify(outcome), { mode: 0o600 });
+      fs.renameSync(`${file}.part`, file);
+    });
+  }
+  return (r) => (outcome = r);
+}
+
+/**
+ * Signs in from the terminal. The username and password are asked for here
+ * when none are saved for the account, when they were refused, for a new
+ * account and with --new-password; they are saved once they have worked.
+ */
 export async function runLoginCli(service, opts) {
   const label = LABELS[service];
+  let report = () => {};
   try {
     let o = opts;
     if (!o) {
       const values = parseArgs({ args: process.argv.slice(2), options: LOGIN_OPTIONS }).values;
+      report = reporter(values.result);
       o = { ...loginOptions(values), ...(await chooseAccountCli(values, { login: true })) };
     } else if (o.account === undefined && !o.newAccount) {
       o = { ...o, ...(await chooseAccountCli({}, { login: true })) };
     }
-    const { silent = true, terminal = false, username, mfa, account, newAccount } = o;
+    const { silent = true, newPassword, terminal = false, username, mfa, account, newAccount } = o;
     if (terminal && !process.stdin.isTTY) throw new Error('Terminal sign-in needs an interactive terminal.');
     console.log(newAccount ? `Signing in to ${label} as a new account…` : `Signing in to ${label}${account ? ` (account ${account})` : ''}…`);
-    const r = await loginAccount(service, {
-      account: account ?? undefined,
-      newAccount,
-      silent,
-      terminal: terminal ? { io: terminalIo, username, mfa } : undefined,
-      onOpen: (b) =>
-        console.log(
-          `Opened ${b.name}${b.source === 'system default' ? ' (your default browser)' : ''}. ` +
-            `Sign in there; the window closes by itself when you're done.${b.note ? `\nNote: ${b.note}.` : ''}`,
-        ),
-    });
+    const signIn = (credentials) =>
+      loginAccount(service, {
+        account: account ?? undefined,
+        newAccount,
+        silent: silent && !credentials,
+        credentials,
+        terminal: terminal ? { io: terminalIo, mfa } : undefined,
+        onOpen: (b) =>
+          console.log(
+            `Opened ${b.name}${b.source === 'system default' ? ' (your default browser)' : ''}. ` +
+              `Your username and password are filled in there; just approve the second factor. The window closes by itself.${b.note ? `\nNote: ${b.note}.` : ''}`,
+          ),
+      });
+    let r = newPassword || newAccount ? { needsCredentials: true } : await signIn();
+    for (let tries = 0; r.needsCredentials && tries < MAX_TRIES; tries++) {
+      if (r.passwordRejected) console.error(PASSWORD_REJECTED);
+      else if (r.reason) console.error(r.reason);
+      if (!process.stdin.isTTY) throw new Error(`Run \`${LOGIN_COMMAND[service]}\` in a terminal to type your username and password.`);
+      if (!tries) console.log("They go only into Microsoft's sign-in page, and are saved in this system's encrypted credential store once they work.");
+      r = await signIn(await askCredentials(username ?? account));
+    }
+    report(r);
     if (!r.signedIn) {
       console.error(r.reason ?? 'Sign-in was not completed.');
       return 1;
     }
     const how = r.mode === 'silent' ? 'Refreshed silently' : 'Signed in';
     console.log(`${how}${r.userName ? ` as ${r.userName}` : ''} (account ${r.account}). Session saved to ${sessionFile(service, r.account)}`);
+    if (r.credentialsSaved) console.log(`Username and password saved in the system credential store. Delete them with: npm run forget-password -- --account ${r.account}`);
+    if (r.saveError) console.error(`${r.saveError} You will be asked again next time.`);
     if (r.expiresAt) console.log(`Valid until about ${new Date(r.expiresAt).toLocaleString()}.`);
     if (r.alsoSignedIn) {
       const other = LABELS[r.alsoSignedIn.service];
@@ -155,6 +202,7 @@ export async function runLoginCli(service, opts) {
     }
     return 0;
   } catch (e) {
+    report({ signedIn: false, reason: e.message });
     console.error(e.message);
     return 1;
   }

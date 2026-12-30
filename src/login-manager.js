@@ -1,20 +1,30 @@
 // Lets an agent start a sign-in and come back for the result. The login runs
-// in the background: a silent refresh usually finishes within seconds; if the
-// user has to sign in, the default browser shows the University page and the
-// agent is told to ask the user to complete it. Each sign-in is for one saved
+// in the background: a silent refresh usually finishes within seconds;
+// otherwise the saved username and password are filled in and the user only
+// completes MFA. When none are saved, or they are refused, a terminal window
+// opens in front of the user to type them in. Each sign-in is for one saved
 // account, or for a new account (newAccount).
-import { loginAccount, LABELS } from './auth.js';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { loginAccount, LABELS, LOGIN_COMMAND, PASSWORD_REJECTED } from './auth.js';
 import { hasBrowserProfile } from './accounts.js';
 import { SessionError } from './client.js';
+import { runInTerminal } from './terminal.js';
 
 const jobs = new Map();
 // A finished sign-in waits this long for the agent to come back for its result.
 const RESULT_TTL_MS = 10 * 60 * 1000;
 let runLogin = loginAccount;
+let openTerminal = runInTerminal;
 
 /** Tests only: replace the sign-in function. */
 export function setLoginForTests(fn) {
   runLogin = fn ?? loginAccount;
+}
+
+/** Tests only: replace the terminal window. */
+export function setTerminalForTests(fn) {
+  openTerminal = fn ?? runInTerminal;
 }
 // A browser profile can only be opened by one browser process at a time, so
 // logins run one after another.
@@ -36,6 +46,7 @@ function start(service, account) {
         },
       }),
     )
+    .then((r) => (r.needsCredentials ? askInTerminal(job, r) : r))
     .then(
       (r) => (job.result = r),
       (e) => (job.error = e.message),
@@ -46,6 +57,31 @@ function start(service, account) {
     }));
   jobs.set(keyOf(service, account), job);
   return job;
+}
+
+// The sign-in continues in the terminal window, which has the user's username
+// and password; only its outcome comes back here.
+const SCRIPTS = { minerva: 'login.js', gradescope: 'login-gradescope.js' };
+async function askInTerminal(job, r) {
+  const { service, account } = job;
+  const who = account ? ['--account', account] : ['--new-account'];
+  const script = fileURLToPath(new URL(SCRIPTS[service], import.meta.url));
+  const done = await openTerminal([script, '--new-password', ...who], {
+    onOpen: () => {
+      job.windowOpen = true;
+      job.terminal = true;
+    },
+  });
+  const passwordRejected = r.passwordRejected;
+  if (done) return { ...done, passwordRejected };
+  const folder = path.dirname(path.dirname(script));
+  return {
+    signedIn: false,
+    passwordRejected,
+    reason:
+      `${r.reason} A terminal window could not be opened here, so ask the user to run this in a terminal themselves: ` +
+      `\`cd "${folder}" && ${LOGIN_COMMAND[service]} -- --new-password ${who.join(' ')}\`.`,
+  };
 }
 
 // Silent refreshes, one per service and account at a time. A failed one isn't
@@ -91,7 +127,7 @@ export function silentRefresh(service, account) {
 export function pendingLogin(service, account) {
   const job = jobs.get(keyOf(service, account));
   if (!job || job.done) return undefined;
-  return { startedAt: job.startedAt, windowOpen: job.windowOpen, browser: job.browser };
+  return { startedAt: job.startedAt, windowOpen: job.windowOpen, terminal: job.terminal, browser: job.browser };
 }
 
 /**
@@ -116,9 +152,13 @@ export async function agentLogin(service, { account = null, waitSeconds = 45 } =
       account,
       waitingForUser: job.windowOpen,
       message: job.windowOpen
-        ? `A ${label} sign-in page${forWhom} is open in ${job.browser}. Tell the user and ask them to sign in there with ` +
-          `${account ? 'that' : 'the new'} University account (and MFA). The window closes by itself when they are done. ` +
-          `Then call this tool again${account ? ` with account "${account}"` : ' with newAccount: true'} to confirm.`
+        ? (job.terminal
+            ? `A terminal window is open in front of the user, asking for their University username and password${forWhom}. ` +
+              'Tell them to type them there (never here in the chat); they are saved in the system credential store once they work. ' +
+              'A browser window then opens by itself, where they only approve the second factor (Duo). '
+            : `A ${label} sign-in window${forWhom} is open in ${job.browser}. The saved username and password are filled in automatically; ` +
+              'tell the user to only approve the second factor (Duo). ') +
+          `The window closes by itself when they are done. Then call this tool again${account ? ` with account "${account}"` : ' with newAccount: true'} to confirm.`
         : `Still trying to refresh the ${label} session${forWhom} silently. Call this tool again in a few seconds.`,
     };
   }
@@ -136,6 +176,7 @@ export async function agentLogin(service, { account = null, waitSeconds = 45 } =
       expiresAt: r.expiresAt,
       browser: r.browser?.name,
       alsoSignedIn: r.alsoSignedIn,
+      credentials: r.saveError ?? (r.credentialsSaved ? 'Saved in the system credential store.' : undefined),
       note: r.alsoSignedIn
         ? r.alsoSignedIn.signedIn
           ? `${LABELS[r.alsoSignedIn.service]} was signed in too, with the same sign-in.`
@@ -143,7 +184,7 @@ export async function agentLogin(service, { account = null, waitSeconds = 45 } =
         : undefined,
     };
   }
-  return { signedIn: false, account, message: `${r.reason ?? 'Sign-in was not completed.'} Ask the user whether to try again.` };
+  return { signedIn: false, account, message: `${r.reason ?? 'Sign-in was not completed.'}${r.passwordRejected ? ` ${PASSWORD_REJECTED}` : ''} Ask the user whether to try again.` };
 }
 
 // When a call finds its session expired, renew it silently (the account's own
